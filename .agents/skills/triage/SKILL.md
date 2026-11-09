@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Triage a homelab service: resolve prod hosts and units, gather diagnostic state, summarize.
+description: "Triage a homelab service: resolve prod hosts and units, gather diagnostic state, summarize."
 argument-hint: <service-name>
 model: sonnet
 disable-model-invocation: true
