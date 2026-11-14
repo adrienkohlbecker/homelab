@@ -97,6 +97,17 @@
     - retired_services
     - wolweb
 
+# Drop once lab and pug have converged. Service state dirs gate secrets and
+# databases behind their own modes, so filebrowser no longer serves them.
+- name: Remove the retired filebrowser services tree link
+  file:
+    path: /srv/filebrowser/services
+    state: absent
+  become: true
+  tags:
+    - retired_services
+    - filebrowser
+
 # Drop once lab and pug have converged. Stopping the unit runs its ExecStop,
 # which deletes lab's host-side mac_iot child interface and its block route;
 # the homeassistant role keeps the same-named podman network.
