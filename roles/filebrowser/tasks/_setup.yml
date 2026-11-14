@@ -7,3 +7,14 @@
       authelia_mode: authed
       subdomains:
         - filebrowser
+
+- name: _setup | Create private top-level folders in the operator home
+  file:
+    path: "{{ ansible_user_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ ansible_user_id }}"
+    group: "{{ ansible_user_id }}"
+    mode: "0700"
+  loop:
+    - filebrowser_private
+    - .filebrowser_hidden

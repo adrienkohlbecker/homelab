@@ -42,3 +42,17 @@
   loop: "{{ filebrowser_trees }}"
   loop_control:
     label: "{{ item.name }}"
+
+- name: _verify | A 0700 top-level folder renders
+  uri:
+    url: https://filebrowser.{{ inventory_hostname }}.{{ domain }}/home/filebrowser_private/
+    validate_certs: false
+    return_content: true
+  register: _filebrowser_private
+  failed_when: _filebrowser_private.status != 200 or 'Index of /home/filebrowser_private/' not in _filebrowser_private.content
+
+- name: _verify | A 0700 dot folder stays forbidden
+  uri:
+    url: https://filebrowser.{{ inventory_hostname }}.{{ domain }}/home/.filebrowser_hidden/
+    validate_certs: false
+    status_code: 403

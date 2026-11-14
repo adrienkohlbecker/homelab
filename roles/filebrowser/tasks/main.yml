@@ -37,15 +37,28 @@
   tags:
     - filebrowser
 
-# The operator home stays 0750, so nginx needs a named entry to list it.
-# Nothing below it is opened up: subdirectories keep their own modes.
-- name: Let nginx list the operator home
+# The operator home and many top-level folders (rsync mirrors that keep a
+# 0750 source mode, shared 0770 folders) deny other users, so nginx gets a
+# named entry on each tree root and on every non-dot folder directly below
+# it. Dot folders and everything deeper keep their own modes. A chmod only
+# rewrites the ACL mask, so the entry survives rsync -a re-applying a mode.
+- name: Find the top-level folders of the served trees
+  find:
+    paths: "{{ filebrowser_trees | selectattr('enabled') | map(attribute='src') | list }}"
+    file_type: directory
+  register: filebrowser_top_level
+  become: true
+  tags:
+    - filebrowser
+
+- name: Let nginx list the served trees and their top-level folders
   ansible.posix.acl:
-    path: "{{ ansible_user_dir }}"
+    path: "{{ item }}"
     entity: www-data
     etype: user
     permissions: rx
     state: present
+  loop: "{{ filebrowser_trees | selectattr('enabled') | map(attribute='src') | list + filebrowser_top_level.files | map(attribute='path') | list }}"
   become: true
   # setfacl may only be predicted present in check mode.
   when: not (ansible_check_mode and filebrowser_acl_package.changed)
