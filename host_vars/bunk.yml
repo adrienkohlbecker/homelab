@@ -47,10 +47,16 @@ bunk_offsite_backup_sources:
 # At home it advertises nothing: lab and pug's /18 already covers the site, and
 # a more specific route here would pull roaming clients' home traffic, including
 # the DNS VIP, through the NAS with no failover.
+#
+# At a site on a router-imposed `lan` it advertises only itself and that router:
+# those 192.168.x LANs overlap the ones roaming clients often sit on, so the
+# whole /24 would pull their local traffic through bunk.
 tailscale_advertise_routes: >-
   {{ [] if network.hosts.bunk.site == 'home'
-     else [prod_network.sites[network.hosts.bunk.site].lan.cidr
-           | default(prod_network.sites[network.hosts.bunk.site].cidr)] }}
+     else [prod_network.hosts.bunk.physical ~ '/32',
+           prod_network.sites[network.hosts.bunk.site].lan.gateway ~ '/32']
+     if prod_network.sites[network.hosts.bunk.site].lan is defined
+     else [prod_network.sites[network.hosts.bunk.site].cidr] }}
 # DSM package binary path (vs lab/pug's apt-installed `tailscale` on PATH).
 tailscale_bin: /var/packages/Tailscale/target/bin/tailscale
 # Pin a distinct underlay port so bunk has a stable public endpoint at its site:
