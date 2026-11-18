@@ -17,7 +17,7 @@ Address = {{ own_address }}/32
 {% if not own_is_server %}
 MTU = 1280
 {% endif %}
-ListenPort = {{ service_ports.wireguard }}
+ListenPort = {{ wireguard_peers.get(render_peer_name, {}).listen_port | default(service_ports.wireguard) }}
 {# No DNS line: wg0 is a split-tunnel break-glass backbone (peer /32s only),
    so DNS = the adguard VIP would point the device at a resolver outside AllowedIPs
    (unreachable over the tunnel) and would hijack the device's system DNS the
@@ -49,7 +49,7 @@ AllowedIPs = {{ peer_address }}/32
    the peer names so both ends compute the same key. #}
 PresharedKey = {{ [render_peer_name, peer_name] | wireguard_psk(wireguard_psk_seed) }}
 {% if own_is_server and peer_is_server and own_host.site is defined and peer_host.site is defined and peer_host.site == own_host.site %}
-Endpoint = {{ peer_host.physical }}:{{ service_ports.wireguard }}
+Endpoint = {{ peer_host.physical }}:{{ peer.listen_port | default(service_ports.wireguard) }}
 {% elif peer.public_endpoint is defined %}
 {# Public endpoints are bare IP:port literals (the off-site/home public IPs live
    in the vault, not in DNS), so wg-quick never resolves a name at bring-up and

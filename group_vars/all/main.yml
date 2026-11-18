@@ -276,6 +276,9 @@ default_interface: "{{ ansible_default_ipv4.interface | mandatory }}"
 # watch its link. Set it false while bunk is powered off or between sites, so an
 # absent NAS does not fail every nightly run.
 bunk_offsite_enabled: true
+# bunk listens on the same port its site's router forwards, so the public
+# endpoint and the LAN endpoint share one number.
+bunk_wireguard_port: 16382
 wireguard_peers:
   lab:
     public_endpoint: "{{ home_endpoint }}:51821"
@@ -286,7 +289,10 @@ wireguard_peers:
   bunk:
     # bunk_endpoint is its DDNS name, a public record that never resolves through
     # wg0 or the tailnet. See wg.conf.j2 for how servers and clients each use it.
-    dynamic_endpoint: "{{ bunk_endpoint }}:16382"
+    dynamic_endpoint: "{{ bunk_endpoint }}:{{ bunk_wireguard_port }}"
+    # Overrides service_ports.wireguard for this peer's ListenPort and for the
+    # endpoint same-site servers dial.
+    listen_port: "{{ bunk_wireguard_port }}"
     # Lab, pug, and fox are the consumers of the bunk offsite link (nightly
     # zfs autobackup: lab/pug push their datasets, fox rsyncs its own). Having
     # each send a 25s PersistentKeepalive keeps its view of bunk's
