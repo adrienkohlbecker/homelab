@@ -49,15 +49,16 @@ bunk_offsite_backup_sources:
 # the DNS VIP, through the NAS with no failover.
 tailscale_advertise_routes: >-
   {{ [] if network.hosts.bunk.site == 'home'
-     else [prod_network.sites[network.hosts.bunk.site].cidr] }}
+     else [prod_network.sites[network.hosts.bunk.site].lan.cidr
+           | default(prod_network.sites[network.hosts.bunk.site].cidr)] }}
 # DSM package binary path (vs lab/pug's apt-installed `tailscale` on PATH).
 tailscale_bin: /var/packages/Tailscale/target/bin/tailscale
-# Pin a distinct underlay port so bunk has a stable public endpoint at Bonniers:
-# roaming clients then reach the Bonniers subnet router / exit node DIRECTLY
-# (1:1 router forward) instead of relaying through fox's DERP. This site has its
-# own WAN, independent of the home mappings (pug 41642, lab 41644).
+# Pin a distinct underlay port so bunk has a stable public endpoint at its site:
+# roaming clients then reach its subnet router / exit node DIRECTLY (1:1 router
+# forward) instead of relaying through fox's DERP. The site has its own WAN,
+# independent of the home mappings (pug 41642, lab 41644).
 # DSM hardcodes the port in the package launcher (not /etc/default/tailscaled as
 # the apt unit does), so bunk.yml patches start-stop-status.
-# Requires a manual udp/41643 1:1 forward on the Bonniers router (+ DSM firewall
+# Requires a manual udp/16383 1:1 forward on the Brumath Freebox (+ DSM firewall
 # allow if enabled) -- off-fleet, see runbook.
-tailscale_port: 41643
+tailscale_port: 16383

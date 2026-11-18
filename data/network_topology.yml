@@ -109,7 +109,10 @@ sites:
   brumath:
     cidr: 10.123.56.0/24
     gateway: 10.123.56.1
-    status: drift # Freebox router picks the /24 (only 192.168.X.0/24 user-settable — currently 192.168.0.0/24).
+    # The Freebox only lets the X of 192.168.X.0/24 be set, so the site runs on
+    # the router's LAN below instead of its planned /24.
+    status: drift
+    lan: { cidr: 192.168.1.0/24, gateway: 192.168.1.254 }
   bonniers:
     cidr: 10.123.57.0/24
     gateway: 10.123.57.1
@@ -132,9 +135,9 @@ hosts:
   lab:  { site: home,     slot: 0, physical: 10.123.0.2,  wireguard: 10.123.64.2,  tailscale: 100.64.0.2 }
   pug:  { site: home,     slot: 1, physical: 10.123.0.3,  wireguard: 10.123.64.3,  tailscale: 100.64.0.3 }
   pom:  { site: home,     slot: 2, physical: 10.123.0.4,  wireguard: 10.123.64.4, status: planned }
-  # bunk is temporarily on the home management VLAN (fixed lease in UniFi, since
-  # 2026-11-01). Its Bonniers values are site: bonniers, physical: 10.123.57.3.
-  bunk: { site: home,     slot: 4, physical: 10.123.0.6,  wireguard: 10.123.121.3, tailscale: 100.64.0.5 }
+  # bunk sits at Brumath since 2026-11-18. Its Bonniers values are site: bonniers,
+  # physical: 10.123.57.3; at home it took slot: 4, physical: 10.123.0.6.
+  bunk: { site: brumath,           physical: 192.168.1.25, wireguard: 10.123.121.3, tailscale: 100.64.0.5 }
   fox:  { site: hetzner,           physical: 10.123.55.2, wireguard: 10.123.119.2, tailscale: 100.64.0.6 }
 
 # Wireguard overlay. Server peer addresses are `hosts.<n>.wireguard`;

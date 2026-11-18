@@ -18,6 +18,16 @@
       "pattern": "^10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$",
       "description": "RFC1918 10.x host address (no mask)."
     },
+    "router_lan_cidr": {
+      "type": "string",
+      "pattern": "^192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}/[0-9]{1,2}$",
+      "description": "192.168.x CIDR block a consumer router imposes on a drift site."
+    },
+    "router_lan_ip": {
+      "type": "string",
+      "pattern": "^192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}$",
+      "description": "192.168.x host address on a drift site's router LAN (no mask)."
+    },
     "status": {
       "type": "string",
       "enum": ["active", "reserved", "planned", "drift"],
@@ -70,6 +80,16 @@
         "cidr": { "$ref": "#/$defs/cidr" },
         "gateway": { "$ref": "#/$defs/ip" },
         "status": { "$ref": "#/$defs/status" },
+        "lan": {
+          "type": "object",
+          "description": "The LAN a drift site actually runs on when its router cannot take the planned cidr.",
+          "additionalProperties": false,
+          "required": ["cidr", "gateway"],
+          "properties": {
+            "cidr": { "$ref": "#/$defs/router_lan_cidr" },
+            "gateway": { "$ref": "#/$defs/router_lan_ip" }
+          }
+        },
         "vlans": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/vlan" }
@@ -95,7 +115,10 @@
       "properties": {
         "site": { "type": "string", "minLength": 1 },
         "slot": { "$ref": "#/$defs/slot" },
-        "physical": { "$ref": "#/$defs/ip" },
+        "physical": {
+          "anyOf": [{ "$ref": "#/$defs/ip" }, { "$ref": "#/$defs/router_lan_ip" }],
+          "description": "Primary address; a host at a drift site takes one on that site's lan."
+        },
         "wireguard": { "$ref": "#/$defs/ip" },
         "tailscale": { "$ref": "#/$defs/tailscale_ip" },
         "status": { "$ref": "#/$defs/status" }
