@@ -286,7 +286,7 @@ wireguard_peers:
   bunk:
     # bunk_endpoint is its DDNS name, a public record that never resolves through
     # wg0 or the tailnet. See wg.conf.j2 for how servers and clients each use it.
-    dynamic_endpoint: "{{ bunk_endpoint }}:51823"
+    dynamic_endpoint: "{{ bunk_endpoint }}:16382"
     # Lab, pug, and fox are the consumers of the bunk offsite link (nightly
     # zfs autobackup: lab/pug push their datasets, fox rsyncs its own). Having
     # each send a 25s PersistentKeepalive keeps its view of bunk's
