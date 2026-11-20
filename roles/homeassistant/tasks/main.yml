@@ -286,8 +286,8 @@
 # Bootstrap HACS. Anything else HACS-installable is intentionally managed
 # via the HACS UI inside HA -- adding it twice double-loads its frontend
 # resources. Examples currently managed via HACS: thermal_comfort,
-# thermal_comfort_icons. The version, URL, and sha256 stay together so a
-# bump touches one place; the `creates:` sentinel + checksum-pinned download
+# silam_pollen. The version, URL, and sha256 stay together so a bump
+# touches one place; the `creates:` sentinel + checksum-pinned download
 # give content-pinning without an on-disk version file.
 - name: Download HACS archive
   get_url:
