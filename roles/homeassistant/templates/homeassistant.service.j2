@@ -5,6 +5,9 @@ Description=homeassistant
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
+{# Stop before the MQTT stack: stopped after it, HA saves its Zigbee-fed #}
+{# entities as unavailable and restores them that way on the next start. #}
+After=mosquitto.service z2m.service
 {% if zfs_root %}
 {% if zfs_has_services_mount %}
 After=zfs_mount_mnt_services.service
