@@ -52,17 +52,3 @@
   become: true
   tags:
     - udm_wol_relay
-
-# Remove the /data master unit and on-boot script from the layout that
-# symlinked the unit into /etc. retired_services does not run on the UDM, so
-# the cleanup lives here; drop it once the UDM has converged.
-- name: Remove the superseded persistent WoL relay layout
-  file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /data/wol_relay/udm_wol_relay.service
-    - /data/on_boot.d/40-wol-relay.sh
-  become: true
-  tags:
-    - udm_wol_relay

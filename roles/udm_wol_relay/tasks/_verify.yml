@@ -1,5 +1,4 @@
-# Reboot so the relay must come up from its enabled /etc unit alone, with no
-# on-boot script and after converge removed the superseded /data master.
+# Reboot to verify that systemd starts the relay from its enabled unit.
 - name: _verify | Reboot to start the relay from its installed unit
   import_role:
     name: reboot
