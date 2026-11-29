@@ -27,14 +27,6 @@
   tags:
     - influxdb
 
-- name: Check whether influxdb is already initialized
-  stat:
-    path: /mnt/services/influxdb/data/influxd.bolt
-  register: influxdb_bolt_db
-  become: true
-  tags:
-    - influxdb
-
 # The image bootstraps org/user/bucket only while BoltDB is empty. Mounted
 # password/token files keep credentials out of command lines and the environment.
 - name: Pull influxdb image
@@ -87,35 +79,6 @@
     state: present
   register: influxdb_network
   become: true
-  tags:
-    - influxdb
-
-# DOCKER_INFLUXDB_INIT_* honors the credentials only on first boot.
-# A changed password secret with a pre-existing BoltDB means a vault rotation or
-# a restored host whose empty podman store is recreating the existing secret.
-# Fail once in both cases: a plain rerun clears the restored-host case, while a
-# real rotation still requires the operator procedure below.
-- name: Fail if bootstrap password changed with an existing database
-  fail:
-    msg: |
-      influxdb_root_password was created or changed while an existing BoltDB
-      is present.
-
-      If this host was restored with an empty podman secret store and
-      the vault value did not change, re-run this play. The recreated
-      secret will be unchanged on the second run.
-
-      If a vault value changed, ensure the container is running first. A
-      restored host may need one rerun to install and start its unit.
-
-      Update the password on the target host:
-        podman exec -it influxdb influx user password \
-          --name root
-
-      Then re-run this play.
-  when:
-    - influxdb_bolt_db.stat.exists
-    - _influxdb_root_password_secret.changed | default(false)
   tags:
     - influxdb
 
@@ -188,6 +151,11 @@
       fresh token offline with `influxd recovery auth create-operator` (stop the
       container first), set influxdb_root_token in the vault, and re-apply.
   when: not ansible_check_mode
+  tags:
+    - influxdb
+
+- name: Check the vaulted root password
+  import_tasks: root_password.yml
   tags:
     - influxdb
 

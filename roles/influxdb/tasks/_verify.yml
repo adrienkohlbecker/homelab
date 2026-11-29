@@ -102,6 +102,50 @@
   changed_when: false
   become: true
 
+# A restored host starts with an empty podman secret store beside an existing
+# BoltDB. One converge must recreate the unchanged secret and pass.
+- name: _verify | Empty the password secret as on a restored host
+  command: podman secret rm influxdb_root_password
+  changed_when: true
+  become: true
+
+- name: _verify | Re-run influxdb against the existing database
+  import_role:
+    name: influxdb
+    tasks_from: main
+
+- name: _verify | Assert the rerun recreated the secret and signed in
+  assert:
+    that:
+      - _influxdb_root_password_secret.changed
+      - _influxdb_root_signin.status == 204
+
+# A task var cannot refer to the name it overrides, so keep the value first.
+- name: _verify | Keep the vaulted root password
+  set_fact:
+    _influxdb_verify_password: "{{ influxdb_root_password }}"
+
+- name: _verify | Refuse a vault password the database does not hold
+  block:
+    - name: _verify | Check a rotated vault password
+      import_role:
+        name: influxdb
+        tasks_from: root_password
+      vars:
+        influxdb_root_password: "{{ _influxdb_verify_password }}-rotated"
+
+    - name: _verify | Sentinel fail if the rotated password was accepted
+      fail:
+        msg: InfluxDB accepted a root password it was never given.
+  rescue:
+    - name: _verify | Confirm the sign-in assertion caused the failure
+      assert:
+        that:
+          - ansible_failed_task.name == 'Assert the vaulted root password signs in'
+        fail_msg: >-
+          Expected the root sign-in assertion to fail, got
+          {{ ansible_failed_task.name | default('<unknown>') }}.
+
 - name: _verify | Exercise alternate service storage layouts
   include_tasks: "{{ ansible_config_file | dirname }}/test/playbooks/tasks/_verify_service_storage.yml"
   vars:
