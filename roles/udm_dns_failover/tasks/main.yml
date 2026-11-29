@@ -169,17 +169,3 @@
   become: true
   tags:
     - udm_dns_failover
-
-# Remove the /data master copies and the healthcheck link from the layout
-# that symlinked them into /etc and /usr. retired_services does not run on
-# the UDM, so the cleanup lives here; drop it once the UDM has converged.
-- name: Remove the superseded persistent keepalived layout
-  file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /usr/local/bin/dnsmasq_healthcheck
-    - /data/keepalived
-  become: true
-  tags:
-    - udm_dns_failover
