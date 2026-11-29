@@ -101,6 +101,8 @@
   tags:
     - fan2go
 
+# A first start brings the API up about a second after systemd reports the
+# unit started, so the check waits for it.
 - name: Verify fan2go API reports configured fans
   when:
     - fan2go_enabled
@@ -108,6 +110,11 @@
   uri:
     url: "http://127.0.0.1:{{ service_ports.fan2go_api }}/fan"
   register: fan2go_api
+  retries: 15
+  delay: 1
+  until:
+    - fan2go_api.status | default(0) == 200
+    - fan2go_api.json | default({}) | length > 0
   failed_when: >-
     fan2go_api.status | default(0) != 200
     or fan2go_api.json | default({}) | length == 0
