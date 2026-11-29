@@ -28,20 +28,41 @@
   changed_when: false
   register: _netdata_installed_packages
 
-# Plugins depend on netdata at its exact version, so the whole installed set
-# moves together. The apt module cannot select a version its preferences pin
-# outranks, but an explicit version on the apt-get command line can.
+- name: _verify | Select the installed netdata package names
+  set_fact:
+    _netdata_packages: "{{ _netdata_installed_packages.stdout | regex_findall('(?m)^ii ([^ ]+)$') }}"
+
+- name: _verify | Read available releases for the installed netdata packages
+  command:
+    argv: "{{ ['apt-cache', 'madison'] + _netdata_packages }}"
+  changed_when: false
+  register: _netdata_package_versions
+
+# Plugins depend on netdata at its exact version. Remove plugins introduced
+# after the target release in the same transaction as the downgrade.
+- name: _verify | Resolve the older netdata package set
+  vars:
+    _netdata_version_pattern: "{{ '(?m)^ *([^ ]+) +[|] +' ~ (_netdata_series[1] | regex_escape) ~ ' +[|]' }}"
+  set_fact:
+    _netdata_older_packages: "{{ _netdata_package_versions.stdout | regex_findall(_netdata_version_pattern) | unique | sort }}"
+
+- name: _verify | The downgrade includes the daemon and Go plugin
+  assert:
+    that:
+      - "'netdata' in _netdata_older_packages"
+      - "'netdata-plugin-go' in _netdata_older_packages"
+    fail_msg: "Netdata {{ _netdata_series[1] }} must provide both the daemon and Go plugin"
+
+# Exact versions on the apt-get command line override package preferences.
 - name: _verify | Downgrade the installed netdata packages to the previous in-series release  # noqa: command-instead-of-module
   vars:
-    _netdata_downgrade: >-
-      {{ _netdata_installed_packages.stdout
-         | regex_findall('(?m)^ii ([^ ]+)$')
-         | map('regex_replace', '$', '=' ~ _netdata_series[1])
-         | join(' ') }}
-  command: >-
-    apt-get install --yes --allow-downgrades
-    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
-    {{ _netdata_downgrade }}
+    _netdata_downgrade: "{{ _netdata_older_packages | map('regex_replace', '$', '=' ~ _netdata_series[1]) | list }}"
+    _netdata_remove: "{{ _netdata_packages | difference(_netdata_older_packages) | sort | map('regex_replace', '$', '-') | list }}"
+  command:
+    argv: >-
+      {{ ['apt-get', 'install', '--yes', '--allow-downgrades',
+          '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold']
+         + _netdata_downgrade + _netdata_remove }}
   environment:
     DEBIAN_FRONTEND: noninteractive
   changed_when: true
