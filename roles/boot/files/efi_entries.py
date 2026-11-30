@@ -45,14 +45,10 @@ def _is_removable_fallback(loader):
 
 
 def _loader_from_devpath(devpath):
-    wrapped = re.search(r"File\(([^)]+)\)", devpath or "", re.IGNORECASE)
-    if wrapped:
-        return wrapped.group(1)
-
-    # efivar 39 renders a media-file path directly after HD(...) instead of
-    # retaining efivar 38's File(...) wrapper.
-    wrapperless = re.search(r"(\\EFI\\.*)$", devpath or "", re.IGNORECASE)
-    return wrapperless.group(1) if wrapperless else ""
+    # efivar 39 renders the media-file path directly after HD(...), without a
+    # File(...) wrapper.
+    loader = re.search(r"(\\EFI\\.*)$", devpath or "", re.IGNORECASE)
+    return loader.group(1) if loader else ""
 
 
 def parse_efibootmgr():

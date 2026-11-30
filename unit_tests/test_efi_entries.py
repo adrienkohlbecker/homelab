@@ -40,10 +40,6 @@ def _efibootmgr_v(entries, timeout=3, current="0000"):
 
 
 def _hd(uuid, loader):
-    return f"HD(1,GPT,{uuid},0x800,0x100000)/File({loader})"
-
-
-def _hd_wrapperless(uuid, loader):
     return f"HD(1,GPT,{uuid},0x800,0x100000)/{loader}"
 
 
@@ -116,24 +112,9 @@ class TestSingleDisk:
     def test_converged_is_idempotent(self, monkeypatch, capsys):
         converged = _efibootmgr_v(
             [
-                ("0000", "rEFInd", _hd("AAA-0", "/EFI/REFIND/REFIND_X64.EFI")),
+                ("0000", "rEFInd", _hd("AAA-0", "\\EFI\\REFIND\\REFIND_X64.EFI")),
                 ("0001", "ZFSBootMenu", _hd("AAA-0", "\\EFI\\ZBM\\VMLINUZ.EFI")),
                 ("0002", "ZFSBootMenu (Backup)", _hd("AAA-0", "\\EFI\\ZBM\\VMLINUZ-BACKUP.EFI")),
-            ],
-        )
-        out = run_check(monkeypatch, capsys, LOADERS, converged, **_SINGLE)
-        assert not out["changed"], out["actions"]
-
-    def test_converged_wrapperless_is_idempotent(self, monkeypatch, capsys):
-        converged = _efibootmgr_v(
-            [
-                ("0000", "rEFInd", _hd_wrapperless("AAA-0", "\\EFI\\refind\\refind_x64.efi")),
-                ("0001", "ZFSBootMenu", _hd_wrapperless("AAA-0", "\\EFI\\ZBM\\VMLINUZ.EFI")),
-                (
-                    "0002",
-                    "ZFSBootMenu (Backup)",
-                    _hd_wrapperless("AAA-0", "\\EFI\\ZBM\\VMLINUZ-BACKUP.EFI"),
-                ),
             ],
         )
         out = run_check(monkeypatch, capsys, LOADERS, converged, **_SINGLE)
@@ -218,7 +199,7 @@ class TestStaleRemoval:
                 ("0002", "ZFSBootMenu (Backup)", _hd("AAA-0", "\\EFI\\ZBM\\VMLINUZ-BACKUP.EFI")),
                 ("0007", "rEFInd Boot Manager", _hd("AAA-0", "\\EFI\\refind\\refind_x64.efi")),  # firmware dup
                 ("0008", "UEFI OS", _hd("AAA-0", "\\EFI\\BOOT\\BOOTX64.EFI")),  # removable fallback
-                ("0009", "UEFI OS", _hd("AAA-0", "/EFI/BOOT/BOOTAA64.EFI")),
+                ("0009", "UEFI OS", _hd("AAA-0", "\\EFI\\BOOT\\BOOTAA64.EFI")),
             ],
         )
         out = run_check(monkeypatch, capsys, LOADERS, existing, **_SINGLE)
