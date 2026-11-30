@@ -114,15 +114,39 @@
 
 # daemon-reload reruns the generator. Size and algorithm are applied by the
 # oneshot systemd-zram-setup@zram0.service, which the generator binds to the
-# swap unit, so restarting the swap also resets and re-creates the device.
+# swap unit. Its stop resets the device, which fails with EBUSY while anything
+# still holds /dev/zram0 open; its next start then cannot set the algorithm on
+# the still-initialized device. A plain restart therefore leaves the swap down
+# whenever it races a reader, so a config change stops the swap and retries
+# the reset until the device is free before the next task starts it again.
+- name: Reset the zram device for the new configuration
+  when: swap_zram_conf.changed and not ansible_check_mode
+  shell: |
+    set -euo pipefail
+    systemctl daemon-reload
+    systemctl stop dev-zram0.swap systemd-zram-setup@zram0.service
+    if [ -e /sys/block/zram0/disksize ] && [ "$(cat /sys/block/zram0/disksize)" != 0 ]; then
+      echo 1 >/sys/block/zram0/reset
+    fi
+    systemctl reset-failed systemd-zram-setup@zram0.service dev-zram0.swap
+  args:
+    executable: /bin/bash
+  register: swap_zram_reset
+  retries: 15
+  delay: 4
+  until: swap_zram_reset.rc == 0
+  changed_when: true
+  become: true
+  tags:
+    - swap
+
 # Skip a predicted package/config change in check mode because the generated
 # unit does not exist yet.
 - name: Activate zram swap device
   when: not (ansible_check_mode and (swap_zram_installed.changed or swap_zram_conf.changed))
   systemd:
     name: dev-zram0.swap
-    state: "{{ 'restarted' if swap_zram_conf.changed else 'started' }}"
-    daemon_reload: "{{ swap_zram_conf.changed }}"
+    state: started
   become: true
   tags:
     - swap

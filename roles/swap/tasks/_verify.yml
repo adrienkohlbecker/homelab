@@ -90,7 +90,21 @@
 
 # A size or algorithm change must apply without a reboot, through the swap
 # unit restart. The values sit below every fixture's RAM and differ from the
-# inventory defaults.
+# inventory defaults. A reader holds /dev/zram0 open across the restart, as on
+# fox: resetting a device someone holds fails with EBUSY, so the role must
+# wait for the holder to let go instead of leaving the swap down.
+- name: _verify | Hold the zram device open across the reconfiguration
+  command:
+    argv:
+      - systemd-run
+      - --collect
+      - --unit=swap_verify_zram_holder
+      - /bin/sh
+      - -c
+      - exec 3</dev/zram0; sleep 30
+  changed_when: true
+  become: true
+
 - name: _verify | Reconfigure the zram device
   import_role:
     name: swap
@@ -119,3 +133,13 @@
     fail_msg: >-
       zram0 not reconfigured live: zramctl={{ _swap_verify_zramctl.stdout }},
       swapon={{ _swap_verify_swapon_resized.stdout }}
+
+# Without a retry the holder released the device before the reset, and the
+# check above proves nothing about the race.
+- name: _verify | The reset waited for the holder
+  assert:
+    that:
+      - swap_zram_reset.attempts > 1
+    fail_msg: >-
+      the zram reset succeeded on attempt {{ swap_zram_reset.attempts }}, so
+      the holder never raced it; lengthen its sleep
