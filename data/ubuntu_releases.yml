@@ -1,4 +1,6 @@
 # yaml-language-server: $schema=ubuntu_releases.schema.json
+# Adding, switching or retiring a release:
+# notes/runbooks/ubuntu_release_adoption.md.
 default: resolute
 releases:
   resolute:
