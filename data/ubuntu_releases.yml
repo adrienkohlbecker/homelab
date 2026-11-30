@@ -4,3 +4,4 @@ releases:
   resolute:
     version: "26.04"
     image_release: "20260823"
+    minimal_image_release: "20261124"

@@ -23,6 +23,9 @@ _UBUNTU_CATALOG = yaml.safe_load((_REPO_ROOT / "data" / "ubuntu_releases.yml").r
 UBUNTU_RELEASES: dict[str, str] = {
     codename: release["version"] for codename, release in _UBUNTU_CATALOG["releases"].items()
 }
+MINIMAL_IMAGE_RELEASES: dict[str, str] = {
+    codename: release["minimal_image_release"] for codename, release in _UBUNTU_CATALOG["releases"].items()
+}
 DEFAULT_UBUNTU: str = _UBUNTU_CATALOG["default"]
 OTHER_UBUNTUS: tuple[str, ...] = tuple(codename for codename in UBUNTU_RELEASES if codename != DEFAULT_UBUNTU)
 

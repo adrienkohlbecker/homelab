@@ -762,6 +762,33 @@ def test_cloud_image_machine_attaches_extra_disks_after_its_own(
     ]
 
 
+def test_minimal_cloud_image_follows_the_pinned_serial(
+    machine_factory: Callable[..., machine.Machine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A serial bump downloads the new image rather than reusing the cache."""
+    urls: list[str] = []
+
+    def fake_curl(args: list[str], **kwargs: object) -> SimpleNamespace:
+        urls.append(args[-1])
+        Path(args[args.index("-o") + 1]).write_text("image")
+        return SimpleNamespace(exitcode=0, stdout=[])
+
+    monkeypatch.setattr(machine, "run_command", fake_curl)
+    m = machine_factory(machine="minimal", upstream_mirrors=True)
+    release = m.ubuntu_name
+
+    monkeypatch.setitem(matrix.MINIMAL_IMAGE_RELEASES, release, "20260101")
+    first = m._ensure_minimal_cloudimg()
+    assert m._ensure_minimal_cloudimg() == first
+    monkeypatch.setitem(matrix.MINIMAL_IMAGE_RELEASES, release, "20260202")
+    second = m._ensure_minimal_cloudimg()
+
+    assert second != first
+    assert [url.rsplit("/", 2)[1] for url in urls] == ["release-20260101", "release-20260202"]
+    assert urls[0].startswith(f"https://cloud-images.ubuntu.com/minimal/releases/{release}/")
+
+
 @pytest.mark.parametrize("uefi", [False, True])
 def test_x86_cloud_image_machine_boots_uefi_on_request(
     machine_factory: Callable[..., machine.Machine],

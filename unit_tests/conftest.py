@@ -47,6 +47,7 @@ def future_ubuntu(monkeypatch: pytest.MonkeyPatch) -> str:
     so every loaded module that bound it is patched.
     """
     monkeypatch.setitem(matrix.UBUNTU_RELEASES, FUTURE_UBUNTU, "99.04")
+    monkeypatch.setitem(matrix.MINIMAL_IMAGE_RELEASES, FUTURE_UBUNTU, "99990101")
     others = matrix.OTHER_UBUNTUS
     for module in list(sys.modules.values()):
         if getattr(module, "__dict__", {}).get("OTHER_UBUNTUS") is others:
@@ -82,7 +83,7 @@ def machine_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator
             machine="lab",
             role="testrole",
             keep_vm=False,
-            ubuntu_name="resolute",
+            ubuntu_name=matrix.DEFAULT_UBUNTU,
             machine_timeout=300,
         )
         kwargs.update(overrides)

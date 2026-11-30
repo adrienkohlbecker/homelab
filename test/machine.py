@@ -20,7 +20,7 @@ from typing import BinaryIO, NamedTuple
 
 import ansible_mitogen
 import yaml
-from matrix import UBUNTU_RELEASES
+from matrix import MINIMAL_IMAGE_RELEASES, UBUNTU_RELEASES
 from utils import (
     CheckFailedException,
     CommandFailedException,
@@ -1144,13 +1144,15 @@ class Machine:
         run_command(args, timeout=self.remaining())
 
     def _ensure_minimal_cloudimg(self) -> Path:
-        """Download and cache the Ubuntu minimal cloud image.
+        """Download and cache the catalog's pinned Ubuntu minimal cloud image.
 
         Local runs use the Nexus proxy by default; AWS cells and
-        --upstream-mirrors fetch directly from cloud-images.ubuntu.com.
+        --upstream-mirrors fetch directly from cloud-images.ubuntu.com. The
+        cache is keyed by the pinned serial, so bumping it fetches anew.
         """
         name = f"ubuntu-{UBUNTU_RELEASES[self.ubuntu_name]}-minimal-cloudimg-{self.guest['cloud_image_suffix']}.img"
-        cache = self.imagedir / "cloud-images"
+        serial = MINIMAL_IMAGE_RELEASES[self.ubuntu_name]
+        cache = self.imagedir / "cloud-images" / serial
         cache.mkdir(parents=True, exist_ok=True)
         target = cache / name
         if target.exists():
@@ -1183,7 +1185,7 @@ class Machine:
                 if self.upstream_mirrors or self.in_aws
                 else "https://nexus.lab.fahm.fr/repository/ubuntu-cloud-images"
             )
-            url = f"{base}/minimal/releases/{self.ubuntu_name}/release/{name}"
+            url = f"{base}/minimal/releases/{self.ubuntu_name}/release-{serial}/{name}"
             # A unique temporary path plus atomic replace prevents concurrent
             # cells from publishing a partial download.
             tmp = cache / f"{name}.{os.getpid()}.tmp"

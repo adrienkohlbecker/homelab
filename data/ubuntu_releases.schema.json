@@ -25,7 +25,7 @@
     "release": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "image_release"],
+      "required": ["version", "image_release", "minimal_image_release"],
       "properties": {
         "version": {
           "type": "string",
@@ -36,6 +36,11 @@
           "type": "string",
           "pattern": "^[0-9]{8}(\\.[0-9]+)?$",
           "description": "cloud-images.ubuntu.com serial: releases/<codename>/release-<image_release>/."
+        },
+        "minimal_image_release": {
+          "type": "string",
+          "pattern": "^[0-9]{8}(\\.[0-9]+)?$",
+          "description": "cloud-images.ubuntu.com serial of the Minimal fixture's image: minimal/releases/<codename>/release-<minimal_image_release>/."
         }
       }
     }
