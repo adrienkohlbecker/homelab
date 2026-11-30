@@ -87,6 +87,30 @@
   delay: 2
   until: _socket_proxy_version.status == 200
 
+# haproxy parses its config at startup and warns there about any backend
+# missing a timeout. The server-state notice from the same parse proves the
+# startup output reached the journal, so the absence check is not vacuous.
+- name: _verify | Read socket_proxy startup log
+  command:
+    argv:
+      - journalctl
+      - --unit=socket_proxy.service
+      - --boot=0
+      - --output=cat
+      - --no-pager
+  register: _socket_proxy_journal
+  changed_when: false
+  become: true
+
+- name: _verify | HAProxy starts without missing-timeout warnings
+  assert:
+    that:
+      - "'global server state file' in _socket_proxy_journal.stdout"
+      - "'missing timeouts' not in _socket_proxy_journal.stdout"
+    fail_msg: >-
+      socket_proxy startup either logged a missing-timeouts warning or no
+      haproxy config-parse output reached the journal
+
 - name: _verify | Allowed GET sections return 200
   uri:
     url: http://127.0.0.1:{{ service_ports.socket_proxy }}/{{ item }}

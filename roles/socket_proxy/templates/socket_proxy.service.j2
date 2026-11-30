@@ -12,6 +12,13 @@
 # the deliberate isolation boundary, a tiny audited
 # HAProxy rather than the full netdata daemon. No --user: the bind-mounted
 # podman socket is root-owned (0660) and the proxy needs read access.
+#
+# The --entrypoint wrapper rewrites the image's docker-events backend from
+# `timeout server 0`, which haproxy warns about on every start, to 24h, then
+# hands off to the stock entrypoint. An idle /events stream still lasts a day,
+# and the ACL template stays the image's own rather than a vendored copy. The
+# sed script avoids quotes and dollar signs, which the JSON argv and systemd
+# would mangle; if a future image drops the line, only the warning returns.
 [Unit]
 Description=socket_proxy
 After=podman.socket
@@ -58,6 +65,7 @@ ExecStart=/usr/bin/podman run \
     --health-startup-timeout "5s" \
     --health-start-period "30s" \
     --stop-timeout 30 \
+    --entrypoint {{ ["/bin/sh", "-c", "sed -i /timeout.server.0/s/0/24h/ /usr/local/etc/haproxy/haproxy.cfg.template && exec docker-entrypoint.sh haproxy -f /tmp/haproxy.cfg"] | json_argv }} \
     {{ socket_proxy_image }}
 ExecStop=/usr/bin/podman stop --ignore --cidfile=%t/%n.ctr-id
 ExecStopPost=/usr/bin/podman rm --force --ignore --cidfile=%t/%n.ctr-id
