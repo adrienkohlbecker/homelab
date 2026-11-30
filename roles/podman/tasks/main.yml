@@ -24,12 +24,13 @@
   tags:
     - podman
 
-# Socket activation does not recycle a running daemon, so restart it onto a
-# changed drop-in. A fresh install writes the drop-in too; starting the daemon
+# Socket activation does not recycle a running daemon, and a polled one never
+# reaches its idle timeout, so restart it onto a changed drop-in or
+# containers.conf. A fresh install writes the drop-in too; starting the daemon
 # then matches the package, which enables podman.service at boot.
-- name: Restart podman.service after its drop-in changes
+- name: Restart podman.service after its configuration changes
   when:
-    - podman_service_d_override_conf_result.changed
+    - podman_service_d_override_conf_result.changed or podman_containers_conf.changed
     - not (ansible_check_mode and podman_apt.changed)
   systemd:
     name: podman.service

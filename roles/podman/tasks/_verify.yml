@@ -280,3 +280,39 @@
       command: podman rm -f net_verify
       changed_when: false
       failed_when: false
+
+# The API service must outlast netdata's 10s poll rather than exit after the
+# stock 5s idle timeout. Activate it through the socket, stay idle past the
+# stock timeout, and require the same invocation still running.
+- name: _verify | Activate the API service through its socket
+  command: podman --remote version
+  changed_when: false
+  become: true
+
+- name: _verify | Read the API service invocation
+  systemd:
+    name: podman.service
+  register: _podman_api_before_idle
+  failed_when: _podman_api_before_idle.status.ActiveState != 'active'
+  become: true
+
+- name: _verify | Stay idle past the stock API timeout
+  pause:
+    seconds: 10
+
+- name: _verify | Read the API service state after the idle period
+  systemd:
+    name: podman.service
+  register: _podman_api_after_idle
+  become: true
+
+- name: _verify | The API service stayed up through the idle period
+  assert:
+    that:
+      - _podman_api_after_idle.status.ActiveState == 'active'
+      - _podman_api_after_idle.status.InvocationID == _podman_api_before_idle.status.InvocationID
+    fail_msg: >-
+      podman.service did not outlast 10s of idleness: invocation
+      {{ _podman_api_before_idle.status.InvocationID }} became
+      {{ _podman_api_after_idle.status.InvocationID }}
+      ({{ _podman_api_after_idle.status.ActiveState }}).
