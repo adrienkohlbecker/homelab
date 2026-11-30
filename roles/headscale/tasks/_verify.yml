@@ -36,10 +36,8 @@
 
 # The single STUN publish must still cover IPv6. The fixture has no routable
 # IPv6 address to probe from, so read the DNAT netavark derives; IPv4 gets a
-# real STUN round trip below. Noble's netavark 1.4 derives no IPv6 DNAT from
-# the publish, and fox, the only headscale host, runs Resolute.
+# real STUN round trip below.
 - name: _verify | Netavark forwards DERP STUN over IPv6
-  when: ansible_distribution_release != 'noble'
   command: nft list ruleset
   register: _headscale_nft
   changed_when: false

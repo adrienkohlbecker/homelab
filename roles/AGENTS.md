@@ -14,7 +14,7 @@ Conventions for writing roles under `roles/`. The root [AGENTS.md](../AGENTS.md)
 - Prefer `import_role`/`import_tasks` over `include_*`. Fall back to `include_*` only for genuinely dynamic name/vars, then wrap the loop body in a per-iteration `include_tasks` for fresh `vars:` scope (`set_fact` still persists across iterations, so reset a conditional fact at the top). (lint, warning only: `prefer-import`)
 - Static fixture playbooks under `test/playbooks/` must set `tasks_from` on every `import_role`. Their dependencies are named role entrypoints, never an implicit `tasks/main.yml`; the dynamic `site.yml` driver is the exception because it deliberately exercises the role under test through its normal entrypoint. (lint: `require-named-role-entrypoint`)
 - Never arch-skip a whole role (`meta: end_play`, a top-level `ansible_architecture` gate); gate only the arch-specific tasks, so aarch64 cells still exercise the rest.
-- Gate release features by excluding old releases (`!= 'noble'`, `not in ['jammy', 'noble']`), never `== '<current>'`.
+- Gate release features by excluding old releases (`ansible_distribution_release != '<old>'`), never `== '<current>'`, so a newer release inherits the current behaviour. Retiring a release deletes its gates.
 - For state-mutating tasks that should run once, gate with `args: creates: <sentinel>` not `changed_when: false`.
 - **Never branch a task `when:` on `inventory_hostname`** — a new host silently misses a hardcoded list. Set a `<svc>_enabled` flag in the host's inventory vars and read it as `<svc>_enabled | default(false)`. Play-level `hosts:` patterns in `site.yml` are the legitimate exception. (lint: `no-inventory-hostname-when`)
 

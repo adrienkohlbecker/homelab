@@ -52,11 +52,8 @@
       # Macvlan endpoints on the same parent can reach each other directly.
       mode: bridge
       # Macvlan provides direct LAN presence, not an ordinary egress path.
-      # Inert on noble's netavark 1.4.0, which predates the option (>= 1.7):
-      # podman stores it, netavark installs the default route anyway. Kept so
-      # the intent is declared where it belongs; until netavark catches up,
-      # the homeassistant bridge network below down-ranks the macvlan default
-      # with a lower route metric.
+      # The homeassistant bridge network below also outranks any macvlan
+      # default with a lower route metric.
       no_default_route: "1"
   become: true
   tags:
@@ -67,13 +64,11 @@
 # ordering: one network DNS server knows every backend name HA needs.
 #
 # metric 50 (below netavark's default 100) makes this bridge's default route
-# strictly outrank the one mac_iot installs, so HA egresses over the bridge
-# from the instant its netns exists. Without it both defaults sit at 100 and
-# the winner is FIB insertion order -- when the macvlan wins, HA leaves on the
-# IoT VLAN and the inter-VLAN policy drops everything bound for the home VLAN.
-# netavark 1.4.0 (noble) rejects `metric` on a macvlan and ignores
-# `no_default_route`, so down-ranking the bridge is the one lever it honours.
-# Inert for the single-homed members; only HA holds two defaults.
+# strictly outrank any default mac_iot installs, so HA egresses over the bridge
+# from the instant its netns exists even if no_default_route stops applying.
+# With both defaults at 100 the winner is FIB insertion order -- when the
+# macvlan wins, HA leaves on the IoT VLAN and the inter-VLAN policy drops
+# everything bound for the home VLAN. Inert for the single-homed members.
 - name: Create homeassistant podman network
   when: not ansible_check_mode
   containers.podman.podman_network:

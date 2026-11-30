@@ -1,16 +1,8 @@
 # The default fixtures have no eligible rotational disk, which would make the
 # per-disk verification vacuous. scsi_debug supplies a real disk and stable
-# by-id link; noble needs linux-modules-extra, while resolute ships the module
-# in its base kernel package. Set its rotational flag through portable sysfs,
-# then refresh cached facts for the later converge and verification plays.
-# Harness teardown removes the device with the VM.
-
-- name: _setup | Install linux-modules-extra to make scsi_debug available
-  when: ansible_distribution_major_version | int < 26
-  apt:
-    pkg: "linux-modules-extra-{{ ansible_kernel }}"
-    cache_valid_time: 3600
-  become: true
+# by-id link from the base kernel package. Set its rotational flag through
+# portable sysfs, then refresh cached facts for the later converge and
+# verification plays. Harness teardown removes the device with the VM.
 
 - name: _setup | Load scsi_debug to provide a fake rotational disk
   modprobe:

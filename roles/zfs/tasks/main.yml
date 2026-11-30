@@ -14,8 +14,8 @@
     - zfs
 
 # Catches divergence between the userspace zfsutils and the loaded zfs.ko.
-# Ubuntu ships the kernel module with the kernel (linux-modules-<abi> on Noble,
-# linux-main-modules-zfs-<abi> on Resolute), so its OpenZFS release tracks the
+# Ubuntu ships the kernel module with the kernel
+# (linux-main-modules-zfs-<abi>), so its OpenZFS release tracks the
 # installed kernel independently of zfsutils-linux. Ubuntu's package revisions
 # can legitimately differ; only the upstream release matters for
 # kernel/userspace compatibility.

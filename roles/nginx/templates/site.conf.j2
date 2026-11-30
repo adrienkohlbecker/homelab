@@ -1,16 +1,11 @@
-{# HTTP/2: Noble's nginx 1.24 only knows the `listen ... http2` parameter;
-   newer releases take the per-server `http2 on;` directive. #}
-{% set _http2_listen = ' http2' if ansible_distribution_release == 'noble' else '' %}
 server {
-  listen              443 ssl{{ _http2_listen }};
+  listen              443 ssl;
   listen              80;
 {% if nginx_ipv6 %}
-  listen              [::]:443 ssl{{ _http2_listen }};
+  listen              [::]:443 ssl;
   listen              [::]:80;
 {% endif %}
-{% if ansible_distribution_release != 'noble' %}
   http2               on;
-{% endif %}
 
   server_name         {{ nginx_site_args.subdomain }}.{{ inventory_hostname }}.{{ domain }} {{ nginx_site_args.subdomain }}.{{ domain}};
 {% if not _nginx_site_enable_http %}

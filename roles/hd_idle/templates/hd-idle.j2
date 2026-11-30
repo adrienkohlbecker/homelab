@@ -12,7 +12,7 @@
 
 #HD_IDLE_OPTS="-h"
 
-# Required by Resolute's Go rewrite; ignored by Noble's C package.
+# Required by the packaged Go rewrite's unit.
 START_HD_IDLE=true
 
 # hd-idle command line options
@@ -29,8 +29,6 @@ START_HD_IDLE=true
 #                          powered up after the daemon started get tracked
 #                          (USB hotplug, late-arriving SAS expanders). The
 #                          0 default silently never tracks them.
-#                          Only emitted on releases newer than noble;
-#                          older hd-idle packages predate the flag.
 #
 # Options not exactly useful here:
 #  -l <logfile>            Name of logfile. We omit this so hd-idle writes
@@ -45,4 +43,4 @@ START_HD_IDLE=true
 #  -h                      Print usage information.
 #
 # Disk selection is defined by group_vars/all/main.yml's rotational_disks_by_id.
-HD_IDLE_OPTS="-i 0{% if ansible_distribution_release != 'noble' %} -s 1{% endif %}{% for dev in rotational_disks_by_id %} -a /dev/disk/by-id/{{ dev }} -i 1200{% endfor %}"
+HD_IDLE_OPTS="-i 0 -s 1{% for dev in rotational_disks_by_id %} -a /dev/disk/by-id/{{ dev }} -i 1200{% endfor %}"

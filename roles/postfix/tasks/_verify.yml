@@ -109,10 +109,8 @@
     search_regex: 220 receiver\.invalid
     timeout: 30
 
-# A bracketed name skips the MX lookup but still resolves through DNS, which a
-# chrooted smtp (Noble's packaged master.cf) reads from the queue directory's
-# resolv.conf copy. Without relay credentials for this nexthop, no TLS and no
-# AUTH are attempted.
+# A bracketed name skips the MX lookup but still resolves through DNS. Without
+# relay credentials for this nexthop, no TLS and no AUTH are attempted.
 - name: _verify | Point the relay at the local receiver
   command:
     argv:

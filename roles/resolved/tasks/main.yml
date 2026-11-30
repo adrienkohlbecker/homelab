@@ -1,7 +1,7 @@
 # Numbered 99-: resolved.conf.d/ merges lexicographically, last-wins,
 # so a high number keeps these settings on top of any lower-numbered
 # drop-in a package or cloud-init might land here.
-# Noble splits resolved into a separate package. Install it here instead of
+# Ubuntu splits resolved into a separate package. Install it here instead of
 # relying on systemd's Recommends or the base-image package selection.
 - name: Install systemd-resolved package
   apt:

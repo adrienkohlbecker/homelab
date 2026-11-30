@@ -3,7 +3,6 @@
   changed_when: false
   register: zfs_autobackup_verify_weak_crypto
   failed_when: ('warnweakcrypto ' ~ item.expected) not in zfs_autobackup_verify_weak_crypto.stdout_lines
-  when: ansible_distribution_release != 'noble'
   loop:
     - {user: ak, expected: 'no'}
     - {user: zfs_autobackup, expected: 'yes'}

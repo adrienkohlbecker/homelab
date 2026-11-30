@@ -52,10 +52,9 @@
 
 # The INPUT probes reach tcp/5333 directly; this one follows the real
 # path, container -> gateway:53 -> netavark DNAT -> aardvark's tcp/5333.
-# Aardvark-dns serves TCP from 1.12 (Noble ships 1.4). busybox nslookup
-# cannot force TCP, so the host dig runs inside the peer's netns.
+# busybox nslookup cannot force TCP, so the host dig runs inside the peer's
+# netns.
 - name: _verify_forward | Named-bridge DNS over TCP passes the INPUT policy
-  when: ansible_distribution_release != 'noble'
   block:
     - name: _verify_forward | Install dig for the TCP DNS probe
       apt:

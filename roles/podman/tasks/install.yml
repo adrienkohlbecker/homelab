@@ -80,17 +80,15 @@
   tags:
     - podman
 
-# Older releases need iptables: netavark's iptables firewall_driver
-# shells out to /usr/sbin/iptables for --publish port forwarding.
-# Without it container start fails with the misleading "Error: netavark:
-# No such file or directory" (it's iptables that's missing, not
-# netavark). Resolute+ runs netavark on the native nftables driver —
-# drop the dependency so `iptables -L` doesn't silently resurrect empty
-# `ip filter` chains. Drop releases from this list as they age out.
+# Netavark runs on the native nftables driver, so iptables stays out: an
+# `iptables -L` would otherwise silently resurrect empty `ip filter` chains.
 - name: install | Install podman
   apt:
-    pkg: "{{ ['podman', 'aardvark-dns', 'netavark', 'passt']
-             + (['iptables'] if ansible_distribution_release == 'noble' else []) }}"
+    pkg:
+      - podman
+      - aardvark-dns
+      - netavark
+      - passt
     policy_rc_d: 101
     cache_valid_time: 3600
     # Cached test images can briefly be ahead of the archive they converge
@@ -135,17 +133,12 @@
 # Pin the cross-role contracts that cannot follow Podman's defaults: netavark
 # provides service-name DNS; the network name and subnets match firewall,
 # AdGuard and Home Assistant policy; port 5333 avoids AdGuard's port 53; and
-# pasta backs rootless containers. Releases after Noble select netavark's
-# native nftables firewall driver.
+# pasta backs rootless containers; netavark uses its native nftables firewall
+# driver.
 - name: install | Configure podman containers.conf
   copy:
     dest: /etc/containers/containers.conf
     content: |
-      {% if ansible_distribution_release == 'noble' %}
-      [containers]
-      seccomp_profile = "/etc/containers/seccomp-fchmodat2.json"
-
-      {% endif %}
       [network]
       network_backend = "netavark"
       default_rootless_network_cmd = "pasta"
@@ -153,9 +146,7 @@
       default_subnet = "{{ podman_default_network }}"
       default_subnet_pools = [{"base" = "{{ podman_bridge_pool }}", "size" = 24}]
       dns_bind_port = 5333
-      {% if ansible_distribution_release != 'noble' %}
       firewall_driver = "nftables"
-      {% endif %}
     owner: root
     group: root
     mode: "0644"
@@ -177,38 +168,6 @@
   when: podman_containers_conf.changed and not ansible_check_mode
   command: podman network reload --all
   changed_when: true
-  become: true
-  tags:
-    - podman
-
-# Noble's stock profile lacks fchmodat2 for tar-based entrypoints. Derive a
-# purely additive profile; see notes/archive/podman_seccomp_fchmodat2.md.
-# Later releases ship it in the stock profile. A fresh check-mode run only
-# predicts installing the stock profile, so skip until the package has placed
-# it.
-- name: install | Read stock seccomp profile
-  when:
-    - ansible_distribution_release == 'noble'
-    - not (ansible_check_mode and podman_apt.changed)
-  slurp:
-    src: /usr/share/containers/seccomp.json
-  register: podman_seccomp_stock
-  become: true
-  tags:
-    - podman
-
-- name: install | Install augmented seccomp profile
-  when:
-    - ansible_distribution_release == 'noble'
-    - not (ansible_check_mode and podman_apt.changed)
-  template:
-    src: seccomp.json.j2
-    dest: /etc/containers/seccomp-fchmodat2.json
-    owner: root
-    group: root
-    mode: "0644"
-    backup: true
-    validate: python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "%s"
   become: true
   tags:
     - podman

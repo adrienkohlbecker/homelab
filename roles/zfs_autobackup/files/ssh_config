@@ -3,8 +3,6 @@
 # per run and multiplexes them over one master.
 # ZFS streams are already compressed; prefer hardware-accelerated AES-GCM while
 # retaining OpenSSH's remaining configured ciphers as fallbacks.
-# Noble's client predates WarnWeakCrypto, set for bunk below.
-IgnoreUnknown WarnWeakCrypto
 
 Host *
     BatchMode yes

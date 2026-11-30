@@ -23,22 +23,6 @@
   tags:
     - hd_idle
 
-# Install before service start so releases that need the foreground workaround
-# use it immediately.
-- name: Run hd-idle in the foreground (noble fork-tracking race)
-  import_role:
-    name: systemd_unit
-    tasks_from: install
-  vars:
-    systemd_unit_args:
-      for: hd-idle.service
-      src: hd-idle-override.conf
-      condition: >-
-        {{ ansible_distribution_release == 'noble'
-           and not (ansible_check_mode and hd_idle_apt.changed) }}
-  tags:
-    - hd_idle
-
 - name: Enable hd_idle service
   when: not (ansible_check_mode and hd_idle_apt.changed)
   systemd:
@@ -47,7 +31,6 @@
     state: >-
       {{ 'restarted'
          if hd_idle_apt.changed or hd_idle_conf.changed
-            or hd_idle_service_d_override_conf_result.changed
          else 'started' }}
   become: true
   tags:

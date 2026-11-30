@@ -1,5 +1,4 @@
-# Noble fixture: remove the split package so converge exercises the role-owned
-# install. Preserve a regular resolv.conf first so apt can still resolve package
+# Remove the split package so converge exercises the role-owned install. Preserve a regular resolv.conf first so apt can still resolve package
 # mirrors while systemd-resolved is absent.
 - name: _setup | Remove the resolved-managed resolv.conf symlink
   file:
@@ -17,7 +16,7 @@
     remote_src: true
   become: true
 
-- name: _setup | Remove the noble systemd-resolved package
+- name: _setup | Remove the systemd-resolved package
   apt:
     name: systemd-resolved
     state: absent

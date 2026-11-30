@@ -8,8 +8,8 @@
 # http->https redirect, the default-server catch-all, and stub_status
 # answering on loopback. Probe idiom: map test FQDNs to loopback in
 # /etc/hosts, then probe https://<fqdn>/ (validate_certs:false)
-# so TLS SNI matches the vhost on every OpenSSL version (noble/resolute 3.x
-# reject SNI=localhost with TLSV1_UNRECOGNIZED_NAME). The upstream stub via
+# so TLS SNI matches the vhost (OpenSSL 3.x rejects SNI=localhost with
+# TLSV1_UNRECOGNIZED_NAME). The upstream stub via
 # systemd-run (transient unit, no install-time side-effects). The VM is fresh
 # per harness run and _verify runs after the idempotence check, so standing up
 # fixtures here is safe (no when: qemu_test gate needed).
@@ -157,7 +157,6 @@
   register: nginx_verify_tls_hrr
   changed_when: false
   failed_when: "'Negotiated TLS1.3 group: X25519MLKEM768' not in nginx_verify_tls_hrr.stderr"
-  when: ansible_distribution_release != 'noble'
 
 # -groups X25519 offers no other group, so a completed handshake proves X25519.
 - name: _verify | A classical-only client still negotiates X25519
@@ -177,8 +176,7 @@
     stdin: Q
   changed_when: false
 
-# Noble enables HTTP/2 per listener and newer releases per vhost server; a
-# broken release gate would silently fall back to HTTP/1.1.
+# A vhost missing `http2 on;` silently falls back to HTTP/1.1.
 - name: _verify | TLS clients negotiate HTTP/2
   command:
     argv:

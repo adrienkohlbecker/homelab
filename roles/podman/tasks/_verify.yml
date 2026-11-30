@@ -28,8 +28,7 @@
   become: true
   changed_when: false
 
-# Noble's stock profile denies fchmodat2 to tar-based entrypoints, so the role
-# augments it there; later releases must allow it with the stock profile. Call
+# Tar-based entrypoints need fchmodat2, which the stock profile must allow. Call
 # fchmodat2(AT_FDCWD, "/tmp", 01777, 0) -- syscall 452 on x86_64 and aarch64
 # -- under the default profile and require success.
 - name: _verify | Default seccomp profile allows fchmodat2

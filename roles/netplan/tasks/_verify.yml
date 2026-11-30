@@ -193,11 +193,10 @@
 
 # The role's wait-online drop-in must gate network-online.target on the uplink
 # even when the NIC appears after Netplan's generator ran, as it does under the
-# Resolute Dracut initrd and on cloud images. network-online.target is passive,
-# so a probe unit pulls it into the boot like production services do and
-# records the routing table when network-online dependents start.
-# Wait-online's success proves it did not time out, and on Resolute that a DNS
-# server was also usable.
+# Dracut initrd and on cloud images. network-online.target is passive, so a
+# probe unit pulls it into the boot like production services do and records
+# the routing table when network-online dependents start. Wait-online's
+# success proves it did not time out and that a DNS server was also usable.
 - name: _verify boot | Install a network-online probe unit
   copy:
     dest: /etc/systemd/system/netplan_online_probe.service

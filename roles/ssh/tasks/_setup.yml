@@ -5,7 +5,7 @@
     name: services
     tasks_from: main
 
-# Match the state left by a Noble openssh-server upgrade. The harness keeps its
+# Match the state an openssh-server package upgrade leaves. The harness keeps its
 # existing ControlMaster session alive, so ssh.socket does not restart sshd.
 - name: _setup | Stop sshd behind its active socket
   systemd:

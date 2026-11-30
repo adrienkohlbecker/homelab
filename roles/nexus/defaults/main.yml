@@ -1,8 +1,8 @@
 ---
 # JVM sizing for the Nexus container, passed through INSTALL4J_ADD_VM_PARAMS.
 # Optional + host-overridable (test fixtures shrink it via group_vars/test.yml);
-# the prod lab host uses this default. The 3G heap still reached 89% after the
-# Noble migration and repeatedly triggered MemoryMonitor High warnings; lab has
+# the prod lab host uses this default. A 3G heap reached 89% and repeatedly
+# triggered MemoryMonitor High warnings; lab has
 # ample RAM (30Gi, no container memory cap), so 4G keeps the observed 2.7G peak
 # below the warning threshold without pressuring the host.
 # MaxDirectMemorySize=512m is carried forward from the smaller heaps, not

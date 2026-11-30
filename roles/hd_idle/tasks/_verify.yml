@@ -8,27 +8,6 @@
   changed_when: false
   become: true
 
-# Reinstalling the foreground drop-in alone, with the package and environment
-# file unchanged, must restart the daemon into foreground mode.
-- name: _verify | Reinstalling the foreground drop-in restarts hd-idle
-  when: ansible_distribution_release == 'noble'
-  block:
-    - name: _verify | Remove the foreground drop-in
-      file:
-        path: /etc/systemd/system/hd-idle.service.d/override.conf
-        state: absent
-      become: true
-
-    - name: _verify | Restart hd-idle under the packaged unit
-      systemd:
-        name: hd-idle.service
-        state: restarted
-        daemon_reload: true
-      become: true
-
-    - name: _verify | Re-run the role with only the drop-in drifted
-      import_tasks: main.yml
-
 - name: _verify | Read hd-idle process argv
   command: pgrep -a hd-idle
   register: hd_idle_proc
@@ -39,11 +18,9 @@
   assert:
     that:
       - "'-i 0' in hd_idle_proc.stdout"
-      - "ansible_distribution_release == 'noble' or '-s 1' in hd_idle_proc.stdout"
-      - ansible_distribution_release != 'noble' or hd_idle_proc.stdout is search('hd-idle -d ')
+      - "'-s 1' in hd_idle_proc.stdout"
     fail_msg: >-
-      hd-idle is missing expected flags or foreground mode; HD_IDLE_OPTS or the
-      systemd override may not have applied.
+      hd-idle is missing expected flags; HD_IDLE_OPTS may not have applied.
       pgrep output: {{ hd_idle_proc.stdout }}
 
 - name: _verify | Confirm the rotational disk selection is exercised

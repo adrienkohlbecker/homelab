@@ -71,7 +71,7 @@
           CONTAINER_TAG: nexus
           SYSLOG_IDENTIFIER: conmon
           SYSTEMD_UNIT: nexus.service
-        - MESSAGE: '{"level":"INFO","threadName":"qtp2132356553-1528","loggerName":"outboundRequests","formattedMessage":"[12/Jul/2026:08:53:12 +0000] - \"GET https://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease HTTP/1.1\" 304 0 312 45 [qtp2132356553-1528]"}'
+        - MESSAGE: '{"level":"INFO","threadName":"qtp2132356553-1528","loggerName":"outboundRequests","formattedMessage":"[12/Jul/2026:08:53:12 +0000] - \"GET https://ports.ubuntu.com/ubuntu-ports/dists/resolute/InRelease HTTP/1.1\" 304 0 312 45 [qtp2132356553-1528]"}'
           CONTAINER_TAG: nexus
           SYSLOG_IDENTIFIER: conmon
           SYSTEMD_UNIT: nexus.service
@@ -117,12 +117,12 @@
           level: error
           service: nexus
           fields.source: org.sonatype.nexus.quartz.internal.task.QuartzTaskInfo
-        - message: '[12/Jul/2026:08:53:12 +0000] - "GET https://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease HTTP/1.1" 304 0 312 45 [qtp2132356553-1528]'
+        - message: '[12/Jul/2026:08:53:12 +0000] - "GET https://ports.ubuntu.com/ubuntu-ports/dists/resolute/InRelease HTTP/1.1" 304 0 312 45 [qtp2132356553-1528]'
           level: debug
           service: nexus
           fields.source: outboundRequests
           fields.method: GET
-          fields.url: https://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease
+          fields.url: https://ports.ubuntu.com/ubuntu-ports/dists/resolute/InRelease
           fields.protocol: HTTP/1.1
           fields.status: 304
           fields.bytes_sent: 0
