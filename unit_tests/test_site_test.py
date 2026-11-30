@@ -185,12 +185,11 @@ def test_a_fleet_that_never_settles_fails_before_the_poweroff(
 @pytest.mark.parametrize(
     "suffix",
     [
-        "-startup.service",
-        ".service",
-        ".timer",
         "-startup-784185405a4177c2.service",
         "-784185405a4177c2.service",
         "-784185405a4177c2.timer",
+        # The suffix drops leading zeros.
+        "-cf969a8be978321.service",
     ],
 )
 def test_podman_healthcheck_transient_units_are_not_failures(suffix: str) -> None:
@@ -198,6 +197,8 @@ def test_podman_healthcheck_transient_units_are_not_failures(suffix: str) -> Non
 
 
 def test_lookalike_units_are_still_failures() -> None:
+    assert not site_test.PODMAN_HEALTHCHECK_UNIT.match("a" * 64 + ".service")
+    assert not site_test.PODMAN_HEALTHCHECK_UNIT.match("a" * 64 + "-startup.service")
     assert not site_test.PODMAN_HEALTHCHECK_UNIT.match("a" * 63 + ".service")
     assert not site_test.PODMAN_HEALTHCHECK_UNIT.match("a" * 64 + "-startup-not-hex.service")
     assert not site_test.PODMAN_HEALTHCHECK_UNIT.match("a" * 64 + ".mount")

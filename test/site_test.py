@@ -50,10 +50,10 @@ POWEROFF_COMMAND = ("sudo", "systemctl", "start", "--no-block", "--job-mode=repl
 
 
 # podman runs each container's --health-startup-cmd and periodic --health-cmd
-# as transient units named from the container ID. Podman 5 adds a random hex
-# suffix to keep names unique across runs. Probes exit non-zero while the
-# container is not (yet) healthy; those failures are the mechanism working.
-PODMAN_HEALTHCHECK_UNIT = re.compile(r"^[0-9a-f]{64}(?:-startup)?(?:-[0-9a-f]+)?\.(?:service|timer)$")
+# as transient units named from the container ID and a random hex suffix that
+# keeps names unique across runs. Probes exit non-zero while the container is
+# not (yet) healthy; those failures are the mechanism working.
+PODMAN_HEALTHCHECK_UNIT = re.compile(r"^[0-9a-f]{64}(?:-startup)?-[0-9a-f]+\.(?:service|timer)$")
 
 
 def parse_args() -> argparse.Namespace:
