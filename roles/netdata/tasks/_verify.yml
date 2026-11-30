@@ -622,7 +622,8 @@
 # Telegram stub whose name becomes resolvable only after the first send has
 # failed, so the WARNING reports OK only if the managed curl options retry it.
 # The stock config blanks TELEGRAM_API_URL after the environment is read, so
-# the stub URL goes into a copy of the managed config instead.
+# the stub URL goes into a copy of the managed config instead. The stub logs
+# each message's text as one line, for the restart checks further down.
 - name: _verify | Start a Telegram API stub
   command:
     argv:
@@ -632,10 +633,14 @@
       - -c
       - |
         import http.server
+        import urllib.parse
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                text = urllib.parse.parse_qs(body).get("text", [""])[0]
+                with open("/run/netdata_verify_telegram.log", "a") as log:
+                    log.write(text.replace("\n", " ") + "\n")
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -675,6 +680,179 @@
     or (_netdata_notify_retry.stderr_lines | select('equalto', '# OK') | list | length) != 3
   timeout: 150
   become: true
+
+# A netdata restart must not re-send an alert already delivered in the same
+# status, whether the alert comes back raised at once (verify_restart_held) or
+# passes through CLEAR first, as the presence alerts do during their ready grace
+# (verify_restart_transit, clear for netdata's first 90 seconds). Both repeat
+# under the [health] defaults, so netdata itself re-sends them after a restart.
+# An alert never delivered before (verify_restart_fresh) must still notify at
+# startup, which also shows the restarted daemon is notifying at all. Every
+# notification goes to the stub, whose log carries the alert name with spaces
+# for underscores.
+- name: _verify | Route notifications to the Telegram API stub
+  lineinfile:
+    path: /etc/netdata/health_alarm_notify.conf
+    line: TELEGRAM_API_URL=http://127.0.0.1:18081
+    backup: true
+  become: true
+
+- name: _verify | Install the restart test alerts
+  copy:
+    dest: /etc/netdata/health.d/verify_restart.conf
+    content: |
+      alarm: verify_restart_held
+      on: system.cpu
+      calc: $now
+      every: 10s
+      crit: $this > 0
+      to: sysadmin
+
+      alarm: verify_restart_transit
+      on: netdata.uptime
+      calc: $uptime
+      every: 10s
+      crit: $this > 90
+      to: sysadmin
+    owner: netdata
+    group: netdata
+    mode: "0644"
+    backup: true
+  become: true
+
+- name: _verify | Restart netdata to load the restart test alerts
+  systemd:
+    name: netdata.service
+    state: restarted
+  become: true
+
+- name: _verify | Wait for the first delivery of both restart test alerts
+  command: cat /run/netdata_verify_telegram.log
+  register: _netdata_first_sends
+  until: >-
+    _netdata_first_sends.stdout_lines | select('search', 'verify restart held') | list | length == 1
+    and _netdata_first_sends.stdout_lines | select('search', 'verify restart transit') | list | length == 1
+  retries: 48
+  delay: 5
+  changed_when: false
+  become: true
+
+- name: _verify | Mark the second restart
+  command: date +%s
+  register: _netdata_second_restart
+  changed_when: false
+
+- name: _verify | Install an alert that was never delivered
+  copy:
+    dest: /etc/netdata/health.d/verify_restart_fresh.conf
+    content: |
+      alarm: verify_restart_fresh
+      on: system.cpu
+      calc: $now
+      every: 10s
+      crit: $this > 0
+      to: sysadmin
+    owner: netdata
+    group: netdata
+    mode: "0644"
+    backup: true
+  become: true
+
+- name: _verify | Restart netdata with both test alerts still raised
+  systemd:
+    name: netdata.service
+    state: restarted
+  become: true
+
+# netdata hands both repeats to the notification command, which logs each drop
+# with the state the alert came back from.
+- name: _verify | Wait for the notification command to drop both repeats
+  command:
+    argv:
+      - journalctl
+      - --identifier=netdata_alarm_notify
+      - --since=@{{ _netdata_second_restart.stdout }}
+      - --no-pager
+      - --output=cat
+  register: _netdata_dropped
+  until: >-
+    _netdata_dropped.stdout is search('verify_restart_held on system.cpu: dropping CRITICAL after [0-9]+s in (UNINITIALIZED|UNDEFINED),')
+    and _netdata_dropped.stdout is search('verify_restart_transit on netdata.uptime: dropping CRITICAL after [0-9]+s in CLEAR,')
+  retries: 48
+  delay: 5
+  changed_when: false
+  become: true
+
+- name: _verify | Wait for the never-delivered alert to notify
+  command: cat /run/netdata_verify_telegram.log
+  register: _netdata_restart_sends
+  until: _netdata_restart_sends.stdout_lines | select('search', 'verify restart fresh') | list | length == 1
+  retries: 24
+  delay: 5
+  changed_when: false
+  become: true
+
+- name: _verify | The restart re-sent neither delivered alert
+  assert:
+    that:
+      - _netdata_restart_sends.stdout_lines | select('search', 'verify restart held') | list | length == 1
+      - _netdata_restart_sends.stdout_lines | select('search', 'verify restart transit') | list | length == 1
+    fail_msg: >-
+      Expected one notification each for verify_restart_held and
+      verify_restart_transit across the restart; the stub received
+      {{ _netdata_restart_sends.stdout_lines }}
+
+# A daily reminder has spent its repeat interval in the raised state, which
+# tells it apart from a restart's repeat. Invoke the notification command as
+# netdata would for one, with alarm-notify.sh's argument list.
+- name: _verify | Read the held alert's id
+  uri:
+    url: http://localhost:{{ service_ports.netdata }}/api/v1/alarms
+  register: _netdata_raised_alarms
+
+- name: _verify | A daily reminder of a delivered alert still notifies
+  vars:
+    _held: >-
+      {{ _netdata_raised_alarms.json.alarms.values()
+         | selectattr('name', 'equalto', 'verify_restart_held') | first }}
+  command:
+    argv:
+      - runuser
+      - --user=netdata
+      - --
+      - /usr/local/sbin/netdata_alarm_notify
+      - sysadmin
+      - "{{ inventory_hostname }}"
+      - "1"
+      - "{{ _held.id }}"
+      - "1"
+      - "{{ now().timestamp() | int }}"
+      - verify_restart_held
+      - system.cpu
+      - CRITICAL
+      - CLEAR
+      - "1"
+      - "0"
+      - verify
+      - "86400"
+      - "86400"
+      - units
+      - a reminder
+  changed_when: true
+  become: true
+
+- name: _verify | Read the stub log after the reminder
+  command: cat /run/netdata_verify_telegram.log
+  register: _netdata_reminder_sends
+  changed_when: false
+  become: true
+
+- name: _verify | The reminder reached the stub
+  assert:
+    that: _netdata_reminder_sends.stdout_lines | select('search', 'verify restart held') | list | length == 2
+    fail_msg: >-
+      Expected the reminder to send a second verify_restart_held notification;
+      the stub received {{ _netdata_reminder_sends.stdout_lines }}
 
 - name: _verify | Probe plugin capabilities across a package version change
   import_tasks: _verify_plugin_caps.yml

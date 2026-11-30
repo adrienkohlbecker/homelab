@@ -1,0 +1,97 @@
+#!/usr/bin/python3
+"""Netdata's notification command: drops repeats of the last delivered status.
+
+netdata.conf's `script to execute on alarm` points here; every notification
+reaches alarm-notify.sh through this script, with netdata's arguments intact.
+
+Netdata skips a notification whose status matches the last one it executed for
+the alert, but that check misses two cases:
+
+- It does not apply to repeating alerts (`repeat:` or the [health] default
+  repeat intervals), so a raised alert re-notifies whenever its state restarts
+  from UNINITIALIZED: a netdata restart, a host reboot, a health reload.
+- It counts executions, not deliveries. alarm-notify.sh executes, then screens
+  out, the CLEAR an alert passes through while it starts (the presence alerts'
+  ready grace), so the raise that follows looks new.
+
+This script remembers the last status alarm-notify.sh delivered for each alert
+and drops a notification that repeats it. A raise that repeats it is dropped
+only when the alert spent less than SETTLE_SECONDS in its previous state: a
+scheduled reminder has spent at least its repeat interval raised, and an alert
+that stayed clear for longer recovered for real. Anything else, and any error
+reading the state, sends.
+"""
+
+import os
+import subprocess
+import sys
+import syslog
+import tempfile
+from pathlib import Path
+
+ALARM_NOTIFY = "/usr/libexec/netdata/plugins.d/alarm-notify.sh"
+STATE_DIR = Path("/var/lib/netdata/alarm_notify_state")
+# Longer than any startup transit (the presence alerts clear for about 6 min
+# after a start), shorter than a real recovery.
+SETTLE_SECONDS = 15 * 60
+DELIVERABLE = ("CLEAR", "WARNING", "CRITICAL")
+
+
+def last_delivered(path):
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return None
+
+
+def record_delivered(path, status):
+    """Replace the alert's state atomically: concurrent sends never see a torn file."""
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+        tmp.write(status + "\n")
+    os.replace(tmp.name, path)
+
+
+def is_repeat(path, status, duration):
+    if status not in DELIVERABLE or status != last_delivered(path):
+        return False
+    return status == "CLEAR" or duration < SETTLE_SECONDS
+
+
+def main(args):
+    # Argument order from netdata's prepare_command(), as alarm-notify.sh
+    # parses it: recipient host unique_id alarm_id event_id when name chart
+    # status old_status value old_value source duration ... Fewer arguments
+    # mean a manual run (`test`), which passes straight through.
+    if len(args) < 14 or not args[3].isdigit():
+        return subprocess.run([ALARM_NOTIFY, *args]).returncode
+
+    alarm_id, name, chart, status, old_status = args[3], args[6], args[7], args[8], args[9]
+    state = STATE_DIR / alarm_id
+    try:
+        duration = int(args[13])
+        repeat = is_repeat(state, status, duration)
+    except (OSError, ValueError) as error:
+        # A state or argument problem must never swallow a notification.
+        syslog.syslog(syslog.LOG_WARNING, f"{name} on {chart}: cannot check the last delivered status: {error}")
+        repeat = False
+
+    if repeat:
+        syslog.syslog(
+            f"{name} on {chart}: dropping {status} after {duration}s in {old_status}, already delivered as {status}"
+        )
+        return 0
+
+    code = subprocess.run([ALARM_NOTIFY, *args]).returncode
+    # alarm-notify.sh exits 0 only when a method sent the notification.
+    if code == 0 and status in DELIVERABLE:
+        try:
+            STATE_DIR.mkdir(exist_ok=True)
+            record_delivered(state, status)
+        except OSError as error:
+            syslog.syslog(syslog.LOG_WARNING, f"{name} on {chart}: cannot record the delivered {status}: {error}")
+    return code
+
+
+if __name__ == "__main__":
+    syslog.openlog("netdata_alarm_notify")
+    sys.exit(main(sys.argv[1:]))

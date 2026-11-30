@@ -169,6 +169,22 @@
   tags:
     - netdata
 
+# netdata.conf's `script to execute on alarm`; it keeps its per-alert state in
+# /var/lib/netdata/alarm_notify_state. Written before the restart that applies
+# netdata.conf, so the daemon never points at a missing command.
+- name: Install the alarm notification command
+  copy:
+    src: netdata_alarm_notify
+    dest: /usr/local/sbin/netdata_alarm_notify
+    owner: root
+    group: root
+    mode: "0755"
+    backup: true
+    validate: python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' %s
+  become: true
+  tags:
+    - netdata
+
 # alarm-notify.sh reads this on every notification, so it needs no restart.
 # Owner and mode keep the telegram bot token away from other users.
 - name: Configure alarm notifications

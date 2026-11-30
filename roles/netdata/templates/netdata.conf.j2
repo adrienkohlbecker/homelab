@@ -76,12 +76,15 @@ enabled alarms = !web_log_web_slow *
 # once a day while it stays raised; a `repeat:` line in a health.d file
 # overrides this per alert. The interval runs from the state change and waits
 # out `delay:`, so flapping alerts that clear within minutes never reach a
-# repeat. A repeating alert also skips netdata's same-status dedupe: it
-# re-notifies when netdata restarts while it is raised, and a flap inside its
-# `delay:` window can send a duplicate raise or clear; web_log_alerts.conf.j2
-# opts the frequent flappers out.
+# repeat. A repeating alert also skips netdata's same-status dedupe, so a
+# netdata restart or a flap inside its `delay:` window re-sends the status it
+# last notified; the notification command below drops those, and
+# web_log_alerts.conf.j2 opts the frequent flappers out.
 default repeat warning = 24h
 default repeat critical = 24h
+# Drops notifications that repeat the alert's last delivered status (see the
+# script), then runs the stock alarm-notify.sh.
+script to execute on alarm = /usr/local/sbin/netdata_alarm_notify
 
 # ebpf.plugin loads syscall/process eBPF programs and runs as its own ~300 MiB
 # process. Useful for syscall-level forensics, dead weight if nobody looks at it.
