@@ -542,10 +542,11 @@ def test_chroot_installs_the_initramfs_packages_a_converge_would() -> None:
 
     chroot = QEMU_CHROOT_SH.read_text()
     packages = re.search(r"^initramfs_packages=\(([^)]*)\)$", chroot, re.MULTILINE)
-    zfs_package = re.search(r"^zfs_initramfs_package=(\S+)$", chroot, re.MULTILINE)
+    zfs_install = re.search(r"^apt-get install --yes (.*\bzfsutils-linux\b.*)$", chroot, re.MULTILINE)
     assert packages is not None
-    assert zfs_package is not None
-    assert sorted([*packages.group(1).split(), zfs_package.group(1)]) == sorted(expected)
+    assert zfs_install is not None
+    zfs_packages = [package for package in zfs_install.group(1).split() if package.startswith("zfs-")]
+    assert sorted([*packages.group(1).split(), *zfs_packages]) == sorted(expected)
 
 
 def test_keep_pools_job_covers_the_staged_installer() -> None:

@@ -85,27 +85,21 @@ apt-mark hold 'grub*'
 
 # Defer image generation until the storage and console configuration is ready.
 # Dracut kernel hooks invoke dracut directly; divert it so every postinst is
-# deferred. Twin of initramfs_packages in group_vars/all/main.yml.
+# deferred. These packages plus zfs-dracut, installed with zfsutils-linux
+# below, are the twin of initramfs_packages in group_vars/all/main.yml.
 # dracut-core accepts 3cpio for its cpio dependency, but
 # dracut-initramfs-restore runs cpio to unpack the shutdown image, without
 # which the pools are not exported at shutdown.
 initramfs_packages=(dracut cpio)
-initramfs_command=/usr/bin/dracut
-zfs_initramfs_package=zfs-dracut
-initramfs_policy_source="${CHROOT_FILES}/dracut_host.conf"
-initramfs_policy_target=/etc/dracut.conf.d/90_host.conf
-# The installer chroot cannot detect the booted target hardware. The first
-# image is generic; later on-host builds use the host-only policy.
-initramfs_build=(dracut --no-hostonly --force --regenerate-all)
-dpkg-divert --local --rename --add "$initramfs_command"
-ln -s /bin/true "$initramfs_command"
+dpkg-divert --local --rename --add /usr/bin/dracut
+ln -s /bin/true /usr/bin/dracut
 
 # Bootstrap the release GA kernel.
 apt-get install --yes "${initramfs_packages[@]}" linux-generic
 
 # Install required packages
 
-apt-get install --yes curl dosfstools "$zfs_initramfs_package" zfsutils-linux
+apt-get install --yes curl dosfstools zfs-dracut zfsutils-linux
 
 # QEMU fixtures disable mitigations in disposable nested-KVM cells; this
 # fragment preserves that when the boot role rebuilds the command line during a
@@ -123,14 +117,16 @@ if grep -q '^ARRAY' /etc/mdadm/mdadm.conf 2>/dev/null; then
 fi
 apt-get install --yes efibootmgr
 
-# Install the boot role image policy before the single final build.
-install -Dm 0644 "$initramfs_policy_source" "$initramfs_policy_target"
+# Install the boot role's Dracut policy before the single final build.
+install -Dm 0644 "${CHROOT_FILES}/dracut_host.conf" /etc/dracut.conf.d/90_host.conf
 
-# Restore the backend and create images for every installed kernel.
+# Restore Dracut and create images for every installed kernel. The installer
+# chroot cannot detect the booted target hardware, so the first image is
+# generic; later on-host builds use the host-only policy.
 
-rm "$initramfs_command"
-dpkg-divert --local --rename --remove "$initramfs_command"
-"${initramfs_build[@]}"
+rm /usr/bin/dracut
+dpkg-divert --local --rename --remove /usr/bin/dracut
+dracut --no-hostonly --force --regenerate-all
 
 mkdir -p /boot/efi
 
