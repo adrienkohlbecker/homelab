@@ -44,8 +44,8 @@ set -euxo pipefail
 #    SSH_KEY_PUB (unused on hetzner), and optionally TARGET_HOSTNAME with
 #    TARGET_USERNAME, NEXUS_URL, and KEEP_POOLS=1;
 #  - a fresh install: DISKS, EXTRA_DISKS, LAYOUT, SWAP_SIZE, PODMAN_SIZE,
-#    META_SIZE, EXTRA_POOLS, ZBM_VERSION, SERIAL_CONSOLE (qemu and hetzner),
-#    and optionally REFIND_DEB_URL with REFIND_DEB_SHA256;
+#    META_SIZE, EXTRA_POOLS, ZBM_VERSION, and SERIAL_CONSOLE (qemu and
+#    hetzner);
 #  - a rebuild: optionally OLD_ROOT.
 # This script consumes the disk/pool vars, derives the UBUNTU_MIRROR* URLs and,
 # on a fresh install, the kernel COMMANDLINE, and passes the exported install

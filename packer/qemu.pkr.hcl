@@ -273,14 +273,12 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     inline          = ["bash /home/vagrant/provision.sh"]
     env = merge(local.variants[source.name].env, {
-      "UBUNTU_NAME"       = local.ubuntu_name
-      "NEXUS_URL"         = local.nexus_url
-      "SSH_KEY_PUB"       = join("\n", local.vagrant_ssh_keys)
-      "INSTALL_TARGET"    = source.name == "hetzner" ? "hetzner" : "qemu"
-      "SERIAL_CONSOLE"    = source.name == "hetzner" ? local.uart : "${local.console.qemu_test_console_tty} ${local.uart}"
-      "ZBM_VERSION"       = local.versions.zfsbootmenu_release[local.arch].version
-      "REFIND_DEB_URL"    = local.ubuntu_name == "noble" ? local.versions.refind_noble_release[local.arch].url : ""
-      "REFIND_DEB_SHA256" = local.ubuntu_name == "noble" ? local.versions.refind_noble_release[local.arch].sha256 : ""
+      "UBUNTU_NAME"    = local.ubuntu_name
+      "NEXUS_URL"      = local.nexus_url
+      "SSH_KEY_PUB"    = join("\n", local.vagrant_ssh_keys)
+      "INSTALL_TARGET" = source.name == "hetzner" ? "hetzner" : "qemu"
+      "SERIAL_CONSOLE" = source.name == "hetzner" ? local.uart : "${local.console.qemu_test_console_tty} ${local.uart}"
+      "ZBM_VERSION"    = local.versions.zfsbootmenu_release[local.arch].version
     })
   }
 

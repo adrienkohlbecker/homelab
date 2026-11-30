@@ -8,9 +8,8 @@ set -euxo pipefail
 # INSTALL_TARGET, HOSTNAME, USERNAME, SSH_KEY_PUB, CHROOT_FILES (the directory
 # holding this script and the files it installs), the UBUNTU_MIRROR* build and
 # upstream URLs, and, for the boot loader, DISKS, COMMANDLINE (the kernel
-# command line for rEFInd's options), ZBM_VERSION, and optionally
-# REFIND_DEB_URL/REFIND_DEB_SHA256 (a pinned rEFInd package; empty installs the
-# distribution's). provision.sh also exports its apt_update and
+# command line for rEFInd's options), and ZBM_VERSION. provision.sh also
+# exports its apt_update and
 # write_sources_list functions. A rebuild (KEEP_POOLS=1) shares the old root's
 # ESP and firmware entries, which the boot and refind roles rewrite on its
 # first converge, so it skips the boot loader and takes none of its inputs; it
@@ -187,15 +186,7 @@ install_boot_loader() {
   # package postinst runs it on this install and again on every upgrade.
   echo "refind refind/install_to_esp boolean false" | debconf-set-selections
 
-  # Noble's rEFInd 0.13.2 wedges the second boot under edk2-stable202408; the
-  # packer template passes the pinned newer package only for releases that need it.
-  if [ -n "${REFIND_DEB_URL:-}" ]; then
-    curl -fL --retry 3 --retry-connrefused -o /tmp/refind.deb "$REFIND_DEB_URL"
-    echo "$REFIND_DEB_SHA256  /tmp/refind.deb" | sha256sum -c -
-    apt-get install --yes /tmp/refind.deb
-  else
-    apt-get install --yes refind
-  fi
+  apt-get install --yes refind
   refind-install
   rm /boot/refind_linux.conf
 

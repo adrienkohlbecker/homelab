@@ -47,8 +47,8 @@
     name: reboot
     tasks_from: reboot
 
-# efivarfs prefixes the variable with its 4 attribute bytes, and Noble's tail
-# fails to seek past them in an efivarfs file, so strip them from a pipe.
+# efivarfs prefixes the variable with its 4 attribute bytes; strip them from a
+# pipe rather than have tail seek in the efivarfs file.
 - name: _verify | Read the entry rEFInd booted
   shell: |
     set -euo pipefail
