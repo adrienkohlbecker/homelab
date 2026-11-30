@@ -1,0 +1,56 @@
+# Prove the kernel audit path reaches journald while PID 1's service
+# start/stop records do not. Run a transient service, the same mechanism a
+# podman healthcheck uses, then emit a user audit sentinel. The kernel queues
+# audit records in order, so once the sentinel is in the journal any record
+# for the earlier unit would be too. Called with journald_verify_audit_pass
+# naming the pass, which keeps the unit and sentinel unique per boot.
+
+- name: _verify | Run a transient service ({{ journald_verify_audit_pass }})
+  command:
+    argv:
+      - systemd-run
+      - --unit=journald_audit_verify_{{ journald_verify_audit_pass }}
+      - --collect
+      - --wait
+      - /bin/true
+  changed_when: false
+  become: true
+
+- name: _verify | Emit a user audit sentinel ({{ journald_verify_audit_pass }})
+  command: auditctl -m journald_audit_sentinel_{{ journald_verify_audit_pass }}
+  changed_when: false
+  become: true
+
+- name: _verify | Read the sentinel through journald ({{ journald_verify_audit_pass }})
+  command: journalctl -b 0 _TRANSPORT=audit --output=cat --no-pager
+  register: journald_verify_audit
+  changed_when: false
+  retries: 5
+  delay: 1
+  until: "'journald_audit_sentinel_' ~ journald_verify_audit_pass in journald_verify_audit.stdout"
+  become: true
+
+# journald reads the audit socket and the kernel log separately; a sync
+# returns only once it has processed everything already queued on both.
+- name: _verify | Sync the journal before reading kernel copies ({{ journald_verify_audit_pass }})
+  command: journalctl --sync
+  changed_when: false
+  become: true
+
+- name: _verify | Read the kernel log ({{ journald_verify_audit_pass }})
+  command: journalctl -b 0 _TRANSPORT=kernel --output=cat --no-pager
+  register: journald_verify_audit_kernel
+  changed_when: false
+  become: true
+
+- name: _verify | No service start/stop record for the transient unit ({{ journald_verify_audit_pass }})
+  vars:
+    _unit: unit=journald_audit_verify_{{ journald_verify_audit_pass }}
+  assert:
+    that:
+      - _unit not in journald_verify_audit.stdout
+      - _unit not in journald_verify_audit_kernel.stdout
+    fail_msg: >-
+      PID 1's audit records for the transient unit reached journald:
+      {{ (journald_verify_audit.stdout_lines + journald_verify_audit_kernel.stdout_lines)
+         | select('search', _unit) | list }}

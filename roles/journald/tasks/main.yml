@@ -78,3 +78,74 @@
   become: true
   tags:
     - journald
+
+# PID 1 records a SERVICE_START/SERVICE_STOP audit pair for every service run,
+# and podman runs each container healthcheck as a transient service, so a
+# host with a dozen healthchecked containers logs thousands of unique audit
+# records an hour, plus a kernel-log copy of each while no audit daemon is
+# registered. Kernel audit filters match the message type, not the unit name,
+# so exclude every service start/stop record: PID 1 logs the same transitions
+# in its own journal lines. Logins, sudo and other audit records still reach
+# journald.
+#
+# auditctl ships only in the auditd package. Mask the daemon before the
+# install: it would register as the audit daemon and keep its own log beside
+# journald's capture.
+- name: Mask auditd.service
+  systemd:
+    name: auditd.service
+    masked: true
+  become: true
+  tags:
+    - journald
+
+- name: Install auditctl
+  apt:
+    name: auditd
+    install_recommends: false
+    policy_rc_d: 101
+    cache_valid_time: 3600
+  register: journald_auditd_apt
+  become: true
+  tags:
+    - journald
+
+# augenrules merges rules.d with the package's base rules (buffer size,
+# failure mode); a file cannot be parsed without loading it into the kernel.
+- name: Install the service audit exclude rules  # noqa: require-validate
+  copy:
+    dest: /etc/audit/rules.d/50-service-events.rules
+    content: |
+      -a never,exclude -F msgtype=SERVICE_START
+      -a never,exclude -F msgtype=SERVICE_STOP
+    owner: root
+    group: root
+    mode: "0640"
+    backup: true
+  register: journald_audit_rules
+  become: true
+  tags:
+    - journald
+
+# audit-rules.service loads the merged rules at boot without auditd. It is a
+# oneshot without RemainAfterExit, so it reads inactive once done: start it
+# only to apply a changed file now.
+- name: Enable audit-rules.service
+  when: not (ansible_check_mode and journald_auditd_apt.changed)
+  systemd:
+    name: audit-rules.service
+    enabled: true
+  become: true
+  tags:
+    - journald
+
+- name: Load changed audit rules
+  when:
+    - journald_audit_rules.changed
+    - not (ansible_check_mode and journald_auditd_apt.changed)
+  systemd:
+    name: audit-rules.service
+    state: started
+  become: true
+  tags:
+    - journald

@@ -31,26 +31,29 @@
   failed_when: journald_verify_emit.cmd[-1] not in journald_verify_read.stdout
   become: true
 
-# PID 1 emits SERVICE_START through the kernel audit path for every service.
-- name: _verify | Run transient service for native audit record
-  command:
-    argv:
-      - systemd-run
-      - --unit=journald_audit_verify
-      - --collect
-      - --wait
-      - /bin/true
-  changed_when: false
+- name: _verify | Audit records reach journald without service start/stop
+  import_tasks: _verify_audit.yml
+  vars:
+    journald_verify_audit_pass: converge
+
+# The converge loaded the rules itself; a reboot proves audit-rules.service
+# loads them at boot while auditd stays masked.
+- name: _verify | Reboot to load audit rules at boot
+  import_role:
+    name: reboot
+    tasks_from: reboot
+
+- name: _verify | Auditd stays down after boot
+  systemd:
+    name: auditd.service
+  register: journald_verify_auditd
+  failed_when: journald_verify_auditd.status.ActiveState != 'inactive'
   become: true
 
-- name: _verify | Read transient service audit record through journald
-  command: journalctl _TRANSPORT=audit --since=-30s --output=cat --no-pager
-  register: journald_verify_audit
-  changed_when: false
-  retries: 5
-  delay: 1
-  until: "'unit=journald_audit_verify' in journald_verify_audit.stdout"
-  become: true
+- name: _verify | Audit records reach journald without service start/stop after boot
+  import_tasks: _verify_audit.yml
+  vars:
+    journald_verify_audit_pass: boot
 
 # Test fixtures run a volatile journal, where Compress=yes on every host.
 # Converge persistent storage to reach the filesystem-dependent branch, then
