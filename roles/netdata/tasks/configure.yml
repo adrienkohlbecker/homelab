@@ -132,6 +132,9 @@
     - src: intelgpu.conf.j2
       dest: go.d/intelgpu.conf
       condition: "{{ 'go.d:collector:intelgpu:intelgpu' in netdata_collectors and ansible_architecture == 'x86_64' }}"
+    - src: zfspool.conf.j2
+      dest: go.d/zfspool.conf
+      condition: "{{ 'go.d:collector:zfspool:zfspool' in netdata_collectors }}"
     - src: systemdunits_alerts.conf.j2
       dest: health.d/systemdunits.conf
     - src: gitlab_runner_alerts.conf.j2

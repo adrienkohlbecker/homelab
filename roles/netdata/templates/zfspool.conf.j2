@@ -1,0 +1,17 @@
+## All available configuration options, their descriptions and default values:
+## https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/zfspool#readme
+
+jobs:
+  # A ZFS command that reads a pool whose disks are spun down (the nightly
+  # snapshot or backup pull, a manual `zfs list -t snapshot`) holds
+  # `zpool list` until the disks spin up, which takes up to about a minute on
+  # four drives. The stock 10s interval with a 2s timeout logs each of those
+  # polls as a collection error, and a longer timeout alone only trades them
+  # for skipped-run warnings. Poll once a minute and let one wait run past the
+  # next tick: go.d logs a single skipped tick at info. Pool space and health
+  # need no finer resolution. The job keeps the stock name, which the chart
+  # ids and the presence check depend on.
+  - name: zfspool
+    binary_path: /usr/sbin/zpool
+    update_every: 60
+    timeout: 90

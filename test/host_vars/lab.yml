@@ -59,6 +59,8 @@ netdata_collectors:
   # Installs intel-gpu-tools and the intelgpu job; the fixture has no Intel GPU,
   # so it reports present=0.
   - go.d:collector:intelgpu:intelgpu
+  # Installs the managed zfspool job over the fixture's pools, as on prod.
+  - go.d:collector:zfspool:zfspool
   - go.d:collector:fake_plugin:fake_job  # never-existed collector; exercises the netdata_collector_missing alert path
 netdata_expected_charts:
   system_cpu_chart: system.cpu

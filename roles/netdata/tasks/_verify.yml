@@ -11,6 +11,7 @@
 #     - go.d:collector:prometheus:gitlab_runner   (fixture metrics server)
 #     - go.d:collector:prometheus:minio           (Lab only: MinIO scrape job)
 #     - go.d:collector:intelgpu:intelgpu          (Lab only: no Intel GPU on the fixture)
+#     - go.d:collector:zfspool:zfspool            (Lab only: managed job over the fixture pools)
 #     - go.d:collector:fake_plugin:fake_job        (never-existed collector)
 #   netdata_expected_charts:
 #     system_cpu_chart: system.cpu                 (real exact chart)
@@ -173,6 +174,27 @@
         _netdata_keepalived_vrrp_data.status == 200
         and ((_netdata_keepalived_vrrp_data.json | default({}))['keepalived_vrrp.state'] | default({}))
             .dimensions.holds_vip.value | default(-1) | int == 1
+
+    # The stock job polls every 10s; the managed one every 60s, so the
+    # interval proves go.d loaded the managed job over the fixture pools.
+    - name: _verify | Zfspool charts follow the managed job
+      uri:
+        url: http://localhost:{{ service_ports.netdata }}/api/v1/charts
+      register: _netdata_zfspool_charts
+      retries: 45
+      delay: 2
+      vars:
+        _zfspool: >-
+          {{ ((_netdata_zfspool_charts.json | default({})).charts | default({})).values()
+             | selectattr('context', 'equalto', 'zfspool.pool_space_utilization')
+             | list }}
+      until: >-
+        _netdata_zfspool_charts.status == 200
+        and _zfspool | length > 0
+      failed_when: >-
+        _netdata_zfspool_charts.status != 200
+        or (_zfspool | length == 0)
+        or (_zfspool | rejectattr('update_every', 'equalto', 60) | list | length > 0)
 
     - name: _verify | Keepalived_vrrp chart carries VIP label + shared context
       uri:
