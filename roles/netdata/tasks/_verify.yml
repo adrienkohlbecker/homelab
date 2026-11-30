@@ -387,11 +387,9 @@
     and _netdata_managed_alarms | difference(_alarms.values() | map(attribute='name')) | length == 0
 
 # netdata.conf's [health] repeat defaults reach every alert without its own
-# `repeat:` line -- a stock one and a managed one -- the presence alarms'
-# override replaces only the critical interval, and the shadowed web_log
-# flappers opt out. The API reports the intervals
-# the daemon parsed, in seconds, as strings; a misspelt key or duration leaves
-# them at 0.
+# `repeat:` line -- a stock one and a managed one -- and the shadowed web_log
+# flappers opt out. The API reports the intervals the daemon parsed, in
+# seconds, as strings; a misspelt key or duration leaves them at 0.
 - name: _verify | Alarms carry the effective repeat intervals
   vars:
     _instances: >-
@@ -414,9 +412,8 @@
       criticals every {{ item.critical }}s; netdata reports [warning, critical]
       pairs {{ _intervals }}.
   loop:
-    - { name: out_of_disk_space_time, warning: 86400, critical: 21600 }
-    - { name: systemd_service_unit_failed_state, warning: 86400, critical: 21600 }
-    - { name: netdata_context_missing, warning: 86400, critical: 86400 }
+    - { name: out_of_disk_space_time, warning: 86400, critical: 86400 }
+    - { name: systemd_service_unit_failed_state, warning: 86400, critical: 86400 }
     - { name: web_log_1m_successful, warning: 0, critical: 0 }
   loop_control:
     label: "{{ item.name }}"

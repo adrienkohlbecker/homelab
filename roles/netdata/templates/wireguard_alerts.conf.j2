@@ -16,10 +16,6 @@ component: Network
     warn: $this > 900
     crit: $this > 1200
    delay: down 30m multiplier 1.5 max 1h
-# lab, pug, and fox each raise this for the same remote link, and an offsite
-# outage takes days to fix, so remind daily rather than at the 6h critical
-# default.
-  repeat: critical 24h
  summary: WireGuard bunk peer (${label:device}) handshake stale
     info: lab/pug/fox send a 25s keepalive to bunk; handshake_ago > 900s means the offsite backup link is unreachable. Catches the failure before the next nightly zfs send (which would also fail via systemd_service_unit_failed_state).
       to: sysadmin
