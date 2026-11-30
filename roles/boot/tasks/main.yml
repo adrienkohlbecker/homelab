@@ -69,12 +69,17 @@
   tags:
     - boot
 
+# A nonzero passno has systemd-fsck run fsck.vfat -a before the mount. Linux
+# never clears a FAT dirty bit it finds at mount time (fat_set_state() leaves a
+# dirty volume alone), so without the fsck one unclean unmount keeps the ESP
+# dirty, and warning, on every later boot.
 - name: Mount the ESP root-only
   mount:
     path: /boot/efi
     src: "{{ boot_esp_fstab.stdout.split()[0] }}"
     fstype: vfat
     opts: "{{ boot_esp_mount_opts }}"
+    passno: "2"
     state: mounted
     backup: true
   become: true

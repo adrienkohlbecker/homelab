@@ -445,8 +445,8 @@ create_storage() {
   fi
 
   # Keep the ESP mount policy in sync with boot_esp_mount_opts in
-  # group_vars/all/main.yml.
-  echo "$efi_device /boot/efi vfat defaults,umask=0077 0 0" >>/mnt/etc/fstab
+  # group_vars/all/main.yml and the passno in roles/boot/tasks/main.yml.
+  echo "$efi_device /boot/efi vfat defaults,umask=0077 0 2" >>/mnt/etc/fstab
   echo "$swap_device none swap discard 0 0" >>/mnt/etc/fstab
 }
 

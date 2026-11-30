@@ -26,10 +26,48 @@
       changed_when: true
       become: true
 
+# Set the FAT dirty bit in the ESP boot sector (byte 0x41 on FAT32, 0x25 on
+# FAT12/16), the state an unclean unmount leaves. The kernel never clears a bit
+# it finds at mount, so only the boot-time fsck can make the warning go away.
+- name: _verify | Mark the ESP dirty
+  shell: |
+    set -euo pipefail
+    dev=$(findmnt --noheadings --output SOURCE /boot/efi)
+    umount /boot/efi
+    case $(blkid -p -o value -s VERSION "$dev") in
+      FAT32) offset=65 ;;
+      FAT12|FAT16) offset=37 ;;
+      *) echo "unexpected FAT version on $dev" >&2; exit 1 ;;
+    esac
+    state=$(dd if="$dev" bs=1 skip="$offset" count=1 status=none | od -An -tu1 | tr -d " ")
+    printf "\\$(printf %03o $((state | 1)))" | dd of="$dev" bs=1 seek="$offset" count=1 conv=notrunc status=none
+    sync
+    mount /boot/efi
+  args:
+    executable: /bin/bash
+  changed_when: true
+  become: true
+
 - name: _verify | Reboot to apply boot-chain changes
   import_role:
     name: reboot
     tasks_from: reboot
+
+- name: _verify | The kernel mounted a clean ESP
+  command: journalctl -k -b 0 -o cat --grep "FAT-fs"
+  register: _boot_verify_fat_warnings
+  changed_when: false
+  failed_when: >-
+    _boot_verify_fat_warnings.rc not in [0, 1]
+    or 'not properly unmounted' in _boot_verify_fat_warnings.stdout
+  become: true
+
+- name: _verify | The boot-time fsck cleared the dirty bit
+  command: journalctl -b 0 -t systemd-fsck -o cat
+  register: _boot_verify_esp_fsck
+  changed_when: false
+  failed_when: "'Automatically removing dirty bit' not in _boot_verify_esp_fsck.stdout"
+  become: true
 
 # Dracut returns to an unpacked copy of its image at shutdown, whose hooks
 # export the pools; dracut-shutdown.service unpacks it as the reboot above
