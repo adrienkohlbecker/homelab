@@ -23,7 +23,7 @@ exclude = [".claude"]
 line-length = 120
 
 [tool.ruff.per-file-target-version]
-"roles/**/files/**/*.py" = "py312"
+"roles/**/files/**/*.py" = "py314"
 
 [tool.ruff.lint]
 extend-select = ["B", "I", "PERF", "PIE", "PT", "RET", "RUF", "SIM", "UP"]
