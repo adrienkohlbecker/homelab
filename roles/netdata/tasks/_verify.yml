@@ -354,9 +354,9 @@
 #      is expected to silently drop because the context isn't in the registry.
 # Health passes register alert fan-outs per chart, so gate the fetch on every
 # instantiation the assertions below consume: the presence/liveness fan-outs
-# against the fresh charts, every managed alarm, and the stock predictive disk
+# against the fresh charts, every managed alarm, the stock predictive disk
 # alarms, which load in the same pass as the disk-space overrides on those
-# charts. The four GitLab Runner instances cover every actionable failure
+# charts, and the shadowed web_log_1m_successful on the nginx web_log chart. The four GitLab Runner instances cover every actionable failure
 # reason in Runner 19; the three ordinary job outcomes are asserted absent
 # below.
 - name: _verify | Fetch alarms
@@ -382,12 +382,14 @@
     and _keys | select('search', 'netdata_presence.chart_missing_fixture_chart.netdata_chart_missing') | list | length > 0
     and _keys | select('search', 'out_of_disk_space_time') | list | length > 0
     and _keys | select('search', 'out_of_disk_inodes_time') | list | length > 0
+    and _keys | select('search', 'web_log_1m_successful') | list | length > 0
     and _runner_alerts | length == 4
     and _netdata_managed_alarms | difference(_alarms.values() | map(attribute='name')) | length == 0
 
 # netdata.conf's [health] repeat defaults reach every alert without its own
-# `repeat:` line -- a stock one and a managed one -- and the presence alarms'
-# override replaces only the critical interval. The API reports the intervals
+# `repeat:` line -- a stock one and a managed one -- the presence alarms'
+# override replaces only the critical interval, and the shadowed web_log
+# flappers opt out. The API reports the intervals
 # the daemon parsed, in seconds, as strings; a misspelt key or duration leaves
 # them at 0.
 - name: _verify | Alarms carry the effective repeat intervals
@@ -415,6 +417,7 @@
     - { name: out_of_disk_space_time, warning: 86400, critical: 21600 }
     - { name: systemd_service_unit_failed_state, warning: 86400, critical: 21600 }
     - { name: netdata_context_missing, warning: 86400, critical: 86400 }
+    - { name: web_log_1m_successful, warning: 0, critical: 0 }
   loop_control:
     label: "{{ item.name }}"
 

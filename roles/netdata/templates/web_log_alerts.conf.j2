@@ -1,0 +1,61 @@
+# Shadows three stock web_log templates (a user template of the same name wins
+# over the stock one) to opt them out of netdata.conf's repeat defaults. The
+# file keeps a different name from the stock health.d/web_log.conf, so every
+# other stock web_log alert still loads from upstream. Upstream's templates,
+# verbatim from netdata 2.13 except `repeat: off`.
+#
+# These flap on fox's public vhosts: internet scanners push the 1m ratios over
+# the threshold for a minute or two, and `delay: up` swallows the raise before
+# it notifies. A repeating alert skips netdata's same-status dedupe, so each
+# such flap would send a lone CLEAR whenever the last notification on record
+# was a CLEAR, and that send renews the record for the next flap. Nothing here
+# stays raised long enough to need a reminder.
+
+ template: web_log_1m_unmatched
+       on: web_log.excluded_requests
+    class: Errors
+     type: Web Server
+component: Web log
+   lookup: sum -1m unaligned of unmatched
+     calc: $this * 100 / $web_log_1m_total_requests
+    units: %
+    every: 10s
+     warn: ($web_log_1m_total_requests > 120) ? ($this > 1) : ( 0 )
+    delay: up 1m down 5m multiplier 1.5 max 1h
+   repeat: off
+  summary: Web log unparsed
+     info: Percentage of unparsed log lines over the last minute
+       to: webmaster
+
+ template: web_log_1m_successful
+       on: web_log.type_requests
+    class: Errors
+     type: Web Server
+component: Web log
+   lookup: sum -1m unaligned of success
+     calc: $this * 100 / $web_log_1m_requests
+    units: %
+    every: 10s
+     warn: ($web_log_1m_requests > 120) ? ($this < (($status >= $WARNING ) ? ( 95 ) : ( 85 )) ) : ( 0 )
+     crit: ($web_log_1m_requests > 120) ? ($this < (($status == $CRITICAL) ? ( 85 ) : ( 75 )) ) : ( 0 )
+    delay: up 2m down 15m multiplier 1.5 max 1h
+   repeat: off
+  summary: Web log successful
+     info: Ratio of successful HTTP requests over the last minute (1xx, 2xx, 304, 401, 429)
+       to: webmaster
+
+ template: web_log_1m_bad_requests
+       on: web_log.type_requests
+    class: Errors
+     type: Web Server
+component: Web log
+   lookup: sum -1m unaligned of bad
+     calc: $this * 100 / $web_log_1m_requests
+    units: %
+    every: 10s
+     warn: ($web_log_1m_requests > 120) ? ($this > (($status >= $WARNING)  ? ( 10 ) : ( 30 )) ) : ( 0 )
+    delay: up 2m down 15m multiplier 1.5 max 1h
+   repeat: off
+  summary: Web log bad requests
+     info: Ratio of client error HTTP requests over the last minute (4xx except 401 and 429)
+       to: webmaster

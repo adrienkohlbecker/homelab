@@ -78,7 +78,8 @@ enabled alarms = !web_log_web_slow *
 # flapping alerts that clear within minutes never reach a repeat. A repeating
 # alert also skips netdata's same-status dedupe: it re-notifies when netdata
 # restarts while it is raised, and a flap inside its `delay:` window can send a
-# duplicate raise or clear.
+# duplicate raise or clear; web_log_alerts.conf.j2 opts the frequent flappers
+# out.
 default repeat warning = 24h
 default repeat critical = 6h
 

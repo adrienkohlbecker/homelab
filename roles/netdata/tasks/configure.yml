@@ -158,6 +158,8 @@
       dest: health.d/reboot.conf
     - src: timex_alerts.conf.j2
       dest: health.d/timex.conf
+    - src: web_log_alerts.conf.j2
+      dest: health.d/web_log_repeat_off.conf
     - src: go_d_plugin_alerts.conf.j2
       dest: health.d/go.d.plugin.conf
   loop_control:
