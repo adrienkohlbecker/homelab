@@ -1309,9 +1309,8 @@ class Machine:
             # key.
             "-boot",
             "menu=on,splash-time=0",
-            # -nodefaults leaves no display. Without a framebuffer Ubuntu's
-            # initramfs init-top/framebuffer script falls back to `sleep 1` +
-            # vesafb on every boot.
+            # -nodefaults leaves no display; the guest's display device gives
+            # the firmware, boot loaders and kernel consoles one.
             "-device",
             self.guest["display_device"],
             "-smp",
