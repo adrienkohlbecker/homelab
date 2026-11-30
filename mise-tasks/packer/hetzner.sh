@@ -84,8 +84,8 @@ rescue_create() {
   local base_image
   rescue_reap_orphan
   # The upload overwrites the whole disk, so the base image only has to exist
-  # on Hetzner. The catalog default is the fleet release, which fox runs there.
-  base_image="ubuntu-$(yq -r '.releases[.default].version' data/ubuntu_releases.yml)"
+  # on Hetzner: take the stock image of the release being uploaded.
+  base_image="ubuntu-$(UBUNTU="$UBUNTU" yq -e -r '.releases[strenv(UBUNTU)].version' data/ubuntu_releases.yml)"
   echo "==> creating temp $TYPE server $SERVER from $base_image"
   hcloud server create --name "$SERVER" --type "$TYPE" --image "$base_image" --ssh-key "$KEYNAME" >/dev/null
   RESCUE_ID=$(hcloud server describe "$SERVER" -o format='{{.ID}}')

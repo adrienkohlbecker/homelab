@@ -1079,7 +1079,12 @@ ssh_rescue_bulk receive-image
     assert bulk[-2:] == ["root@192.0.2.1", "receive-image"]
 
 
-def test_hetzner_rescue_server_boots_the_catalog_default_release(tmp_path: Path) -> None:
+@pytest.mark.parametrize("release", [DEFAULT_UBUNTU, FUTURE_UBUNTU])
+def test_hetzner_rescue_server_boots_the_uploaded_release(tmp_path: Path, release: str) -> None:
+    catalog = yaml.safe_load((REPO_ROOT / "data" / "ubuntu_releases.yml").read_text())
+    catalog["releases"][FUTURE_UBUNTU] = {"version": "99.04"}
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "ubuntu_releases.yml").write_text(yaml.safe_dump(catalog))
     log = tmp_path / "hcloud.log"
     _executable(tmp_path / "bin" / "hcloud", f'#!/bin/sh\necho "$*" >>{shlex.quote(str(log))}\n')
     env = dict(os.environ)
@@ -1087,17 +1092,18 @@ def test_hetzner_rescue_server_boots_the_catalog_default_release(tmp_path: Path)
     script = f"""
 source {shlex.quote(str(HETZNER_SH))}
 KEYNAME=test-key
+UBUNTU={shlex.quote(release)}
 rescue_reap_orphan() {{ :; }}
 wait_for_rescue_sshd() {{ :; }}
 ssh_rescue() {{ :; }}
 rescue_create
 """
 
-    result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=30)
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30)
 
     assert result.returncode == 0, result.stderr
     (create,) = [call for call in log.read_text().splitlines() if call.startswith("server create ")]
-    assert f"--image ubuntu-{UBUNTU_RELEASES[DEFAULT_UBUNTU]} " in create
+    assert f"--image ubuntu-{catalog['releases'][release]['version']} " in create
 
 
 @pytest.mark.parametrize(("success_after", "expected_rc", "expected_attempts"), [(3, 0, 3), (41, 1, 40)])
