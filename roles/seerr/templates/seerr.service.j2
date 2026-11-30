@@ -56,6 +56,9 @@ ExecStartPre=/bin/rm -f %t/%n.ctr-id
 # never runs as in-container root, so there is no root step to remap.
 # --init runs a PID-1 reaper: seerr (Node) spawns child processes and a bare
 # node as PID 1 would leak their zombies.
+# The health probes hit /api/v1/status/appdata, which answers from local state.
+# /api/v1/status waits on a GitHub release lookup first, so a WAN outage would
+# turn the container unhealthy.
 ExecStart=/usr/bin/podman run \
     --cidfile=%t/%n.ctr-id \
     --cgroups=split \
@@ -77,8 +80,8 @@ ExecStart=/usr/bin/podman run \
     --volume /mnt/services/seerr:/app/config \
     --network media \
     --publish 127.0.0.1:{{ service_ports.seerr }}:5055/tcp \
-    --health-cmd         {{ "http://localhost:5055/api/v1/status" | podman_health_wget }} \
-    --health-startup-cmd {{ "http://localhost:5055/api/v1/status" | podman_health_wget }} \
+    --health-cmd         {{ "http://localhost:5055/api/v1/status/appdata" | podman_health_wget }} \
+    --health-startup-cmd {{ "http://localhost:5055/api/v1/status/appdata" | podman_health_wget }} \
     --health-startup-interval "1s" \
     --health-startup-timeout "5s" \
     --health-start-period "100s" \
