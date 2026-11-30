@@ -24,6 +24,7 @@ table inet homelab {
     # independent of rule comments and ordering.
     counter input_nonsyn {}
     counter input_silenced {}
+    counter input_silenced_broadcast {}
     counter input_catchall {}
     counter input_catchall_reset {}
     counter vrrp_accept {}
@@ -183,6 +184,12 @@ table inet homelab {
         # plus, on direct-endpoint hosts, Tailscale disco probes to the
         # tailscaled port from zones outside lan_admin_pairs.
         udp dport { 67, 137, 138, 1900, 10001, 57621{{ (', ' ~ tailscale_port) if tailscale_wan_direct | default(false) else '' }} } counter name "input_silenced" drop comment "input silenced LAN noise"
+
+        # Every other link-layer broadcast no accept above claimed: IoT device
+        # discovery on VLAN sub-interfaces and podman bridges, Wake-on-LAN.
+        # It arrives on ever-new ports and would fill the sampled log, so
+        # the catch-all log keeps its slots for unicast hits.
+        meta pkttype broadcast counter name "input_silenced_broadcast" drop comment "input silenced broadcast"
 {% if dns_vrrp_enabled %}
 
         # DNS VIP traffic reaches INPUT only while netavark's AdGuard DNAT is

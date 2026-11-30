@@ -173,6 +173,10 @@
     - { name: Tailscale disco probe from a non-scope source, enabled: "{{ _ts_direct }}", proto: udp, port: "{{ _ts_port }}",
         hit: [ input_silenced ], miss: [ input_admin ] }
     - { name: Unscoped UDP port, proto: udp, port: 18181, hit: [ input_catchall ] }
+    - name: Unscoped UDP port broadcast
+      argv: [ hping3, --udp, -p, "18181", -c, "1", --quiet, --interface, veth_ext, "{{ _firewall_addr.broadcast }}" ]
+      hit: [ input_silenced_broadcast ]
+      miss: [ input_catchall ]
 
     # Household DNS: a LAN client reaches the resolver container published on
     # the VIP through the vmac. Any leakage counter would mean the DNAT missed.

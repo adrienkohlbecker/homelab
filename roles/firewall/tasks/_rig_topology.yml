@@ -13,6 +13,7 @@
     _firewall_addr:
       host: 192.0.2.1
       nonscope: 192.0.2.2
+      broadcast: 192.0.2.255
       home: "{{ network.sites.home.cidr | ansible.utils.ipmath(250) }}"
       wg: "{{ network.partitions.wireguard.cidr | ansible.utils.ipmath(250) }}"
       podman: "{{ podman_default_network | ansible.utils.ipmath(250) }}"
