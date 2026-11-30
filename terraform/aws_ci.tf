@@ -19,9 +19,10 @@ locals {
   ci_gitlab_project         = "akohlbecker/homelab"
   ci_account_id             = "000390721279"
   ci_qemu_image_bucket_name = "homelab-ci-images"
-  # Removing a release from test/matrix.py does not enumerate its S3 prefix.
-  # Add its codename here so lifecycle explicitly retires every remaining object.
-  ci_qemu_retired_releases = toset([])
+  # Removing a release from data/ubuntu_releases.yml does not enumerate its S3
+  # prefix. Add its codename here so lifecycle explicitly retires every
+  # remaining object.
+  ci_qemu_retired_releases = toset(["noble"])
   ci_qemu_retired_prefixes = toset(flatten([
     for release in local.ci_qemu_retired_releases : [for architecture in ["x86", "arm"] : "${architecture}/${release}/"]
   ]))
@@ -971,8 +972,8 @@ resource "aws_key_pair" "ci_operator" {
 # rather than failing to create them (ParameterAlreadyExists):
 #
 #   import {
-#     to = aws_ssm_parameter.ci_qemu_host_ami["x86_64/noble"]
-#     id = "/homelab-ci/ami/qemu-host/x86/noble"
+#     to = aws_ssm_parameter.ci_qemu_host_ami["x86_64/<release>"]
+#     id = "/homelab-ci/ami/qemu-host/x86/<release>"
 #   }
 #
 # The outgoing release's keys leave the configuration, so the same plan
