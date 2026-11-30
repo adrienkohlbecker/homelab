@@ -385,6 +385,39 @@
     and _runner_alerts | length == 4
     and _netdata_managed_alarms | difference(_alarms.values() | map(attribute='name')) | length == 0
 
+# netdata.conf's [health] repeat defaults reach every alert without its own
+# `repeat:` line -- a stock one and a managed one -- and the presence alarms'
+# override replaces only the critical interval. The API reports the intervals
+# the daemon parsed, in seconds, as strings; a misspelt key or duration leaves
+# them at 0.
+- name: _verify | Alarms carry the effective repeat intervals
+  vars:
+    _instances: >-
+      {{
+        _netdata_alarms.json.alarms.values()
+        | selectattr('name', 'equalto', item.name)
+        | list
+      }}
+    _intervals: >-
+      {{
+        _instances
+        | map(attribute='warn_repeat_every') | map('int')
+        | zip(_instances | map(attribute='crit_repeat_every') | map('int'))
+        | map('list') | unique | list
+      }}
+  assert:
+    that: _intervals == [[item.warning, item.critical]]
+    fail_msg: >-
+      Expected {{ item.name }} to repeat warnings every {{ item.warning }}s and
+      criticals every {{ item.critical }}s; netdata reports [warning, critical]
+      pairs {{ _intervals }}.
+  loop:
+    - { name: out_of_disk_space_time, warning: 86400, critical: 21600 }
+    - { name: systemd_service_unit_failed_state, warning: 86400, critical: 21600 }
+    - { name: netdata_context_missing, warning: 86400, critical: 86400 }
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: _verify | Slow web alarm remains disabled
   vars:
     _web_slow_alerts: >-

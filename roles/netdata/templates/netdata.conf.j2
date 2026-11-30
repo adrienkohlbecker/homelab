@@ -70,6 +70,17 @@ enabled = no
 # rather than an actionable web-server failure. Keep every other stock alert.
 [health]
 enabled alarms = !web_log_web_slow *
+# Netdata notifies once per state change, so a missed or lost notification
+# leaves a sticky alert (failed unit, stale backup link, degraded pool) silent
+# for as long as it stays raised. Re-notify every alert, stock ones included,
+# while it stays raised; a `repeat:` line in a health.d file overrides this per
+# alert. The interval runs from the state change and waits out `delay:`, so
+# flapping alerts that clear within minutes never reach a repeat. A repeating
+# alert also skips netdata's same-status dedupe: it re-notifies when netdata
+# restarts while it is raised, and a flap inside its `delay:` window can send a
+# duplicate raise or clear.
+default repeat warning = 24h
+default repeat critical = 6h
 
 # ebpf.plugin loads syscall/process eBPF programs and runs as its own ~300 MiB
 # process. Useful for syscall-level forensics, dead weight if nobody looks at it.
