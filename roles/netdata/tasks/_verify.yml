@@ -562,5 +562,64 @@
       - "'template: wireguard_bunk_peer_handshake_stale' in _enabled"
       - "'template:' not in _disabled"
 
+# A notification raised while DNS is down must still arrive. Drive
+# alarm-notify.sh's own test mode (WARNING, CRITICAL, CLEAR) at a local
+# Telegram stub whose name becomes resolvable only after the first send has
+# failed, so the WARNING reports OK only if the managed curl options retry it.
+# The stock config blanks TELEGRAM_API_URL after the environment is read, so
+# the stub URL goes into a copy of the managed config instead.
+- name: _verify | Start a Telegram API stub
+  command:
+    argv:
+      - systemd-run
+      - --unit=netdata_verify_telegram
+      - python3
+      - -c
+      - |
+        import http.server
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        http.server.HTTPServer(("127.0.0.1", 18081), H).serve_forever()
+  changed_when: true
+  become: true
+
+- name: _verify | Wait for the Telegram API stub to bind
+  wait_for:
+    host: 127.0.0.1
+    port: 18081
+    timeout: 15
+
+- name: _verify | Notifications survive a failed name lookup
+  shell: |
+    set -euo pipefail
+    name=netdata-verify-telegram.invalid
+    if getent hosts "$name" >/dev/null; then
+      echo "$name already resolves" >&2
+      exit 1
+    fi
+    config_dir=$(mktemp -d)
+    cp /etc/netdata/health_alarm_notify.conf "$config_dir/"
+    echo "TELEGRAM_API_URL=http://$name:18081" >> "$config_dir/health_alarm_notify.conf"
+    chown -R netdata:netdata "$config_dir"
+    systemd-run --unit=netdata_verify_telegram_dns --on-active=10 \
+      sh -c "echo 127.0.0.1 $name >> /etc/hosts"
+    runuser -u netdata -- env "NETDATA_USER_CONFIG_DIR=$config_dir" \
+      /usr/libexec/netdata/plugins.d/alarm-notify.sh test
+  args:
+    executable: /bin/bash
+  register: _netdata_notify_retry
+  changed_when: true
+  failed_when: >-
+    _netdata_notify_retry.rc != 0
+    or (_netdata_notify_retry.stderr_lines | select('equalto', '# OK') | list | length) != 3
+  timeout: 150
+  become: true
+
 - name: _verify | Probe plugin capabilities across a package version change
   import_tasks: _verify_plugin_caps.yml

@@ -4,3 +4,13 @@ SEND_EMAIL="NO"
 SEND_TELEGRAM="YES"
 TELEGRAM_BOT_TOKEN="{{ telegram_netdata_bot_token }}"
 DEFAULT_RECIPIENT_TELEGRAM="{{ telegram_personal_chat_id }}"
+
+# Netdata notifies only on a state transition and never re-runs a failed send,
+# so a DNS or link blip at that moment would leave a sticky alert silent.
+# Retry every failure twice, 30s apart: curl caches a failed lookup for 30s, so
+# a shorter delay would only replay the cached failure. The health thread waits
+# for this script and kills it after `notification execution timeout` (120s by
+# default); three attempts of at most 10s each plus two 30s delays stay under
+# it. Without --fail an HTTP error is not a curl error, so a rejected token or
+# chat id is not retried.
+curl_options="--max-time 10 --retry 2 --retry-delay 30 --retry-all-errors"
