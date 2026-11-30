@@ -10,6 +10,27 @@
   changed_when: false
   become: true
 
+# The fixture's dummy driver needs no network, so it cannot reproduce the boot
+# race; assert instead that systemd merged the template drop-in into the
+# instance the role starts.
+- name: _verify | Read the driver instance's network ordering
+  command:
+    argv:
+      - systemctl
+      - show
+      - nut-driver@eaton.service
+      - --property=After
+      - --property=Wants
+  register: nut_driver_deps
+  changed_when: false
+
+- name: _verify | Driver instance starts after network-online
+  assert:
+    that:
+      - nut_driver_deps.stdout_lines | select('match', '^After=(.* )?network-online.target( |$)') | list | length == 1
+      - nut_driver_deps.stdout_lines | select('match', '^Wants=(.* )?network-online.target( |$)') | list | length == 1
+    fail_msg: "nut-driver@eaton.service lacks network-online ordering: {{ nut_driver_deps.stdout }}"
+
 # WinNUT logs in the way a remote upsmon does. upsd grants LOGIN only to
 # users with an upsmon role, so OK to all three proves the account, its
 # password and its monitor role.

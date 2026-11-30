@@ -78,6 +78,19 @@
   tags:
     - nut
 
+# Ordering only matters at boot, so a changed drop-in needs no driver restart.
+- name: Order NUT drivers after network-online
+  import_role:
+    name: systemd_unit
+    tasks_from: install
+  vars:
+    systemd_unit_args:
+      src: override_nut_driver.conf
+      for: nut-driver@.service
+      condition: "{{ not (ansible_check_mode and nut_apt.changed) }}"
+  tags:
+    - nut
+
 # A fresh check-mode install only predicts /etc/nut, the nut group and the
 # units. NUT ships no offline checker for these whitespace-directive files: the
 # daemons only parse them at startup, so _verify starts the driver, upsd and
