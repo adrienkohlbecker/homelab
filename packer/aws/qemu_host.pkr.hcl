@@ -197,7 +197,9 @@ build {
       "GITLAB_RUNNER_SHA256"    = local.architecture_config.runner_artifact.sha256
       "CLOUDWATCH_AGENT_URL"    = local.architecture_config.cloudwatch_agent.url
       "CLOUDWATCH_AGENT_SHA256" = local.architecture_config.cloudwatch_agent.sha256
-      "PREHYDRATE_UBUNTU"       = local.ubuntu_catalog.default
+      # Fixed at bake time: after the catalog default moves, hosts warm the
+      # old default's images until qemu_host_ami is rebaked and promoted.
+      "PREHYDRATE_UBUNTU" = local.ubuntu_catalog.default
     }
   }
 
