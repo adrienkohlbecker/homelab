@@ -3,7 +3,7 @@
   "fluentbit_lnav": {
     "title": "Fluent Bit lnav JSON",
     "description": "Final Fluent-Bit-shaped records as JSON Lines (/var/log/fluent-bit/lnav.jsonl)",
-    "file-pattern": "(.*/)?lnav\\.jsonl(\\.[0-9]+)?(\\.gz)?$",
+    "file-pattern": "(.*/)?lnav\\.jsonl(-[0-9]{8}-[0-9]{6})?(\\.gz)?$",
     "json": true,
     "hide-extra": true,
     "timestamp-field": "time",

@@ -74,20 +74,28 @@ def test_unit_filter_normalizes_names_and_preserves_globs() -> None:
     )
 
 
-def test_discover_logs_sorts_generations_numerically(tmp_path: Path) -> None:
-    for name in ("lnav.jsonl", "lnav.jsonl.10", "lnav.jsonl.2.gz", "lnav.jsonl.unrelated"):
+def test_discover_logs_lists_dated_generations_newest_first(tmp_path: Path) -> None:
+    for name in (
+        "lnav.jsonl",
+        "lnav.jsonl-20261120-002613.gz",
+        "lnav.jsonl-20261130-002613",
+        "lnav.jsonl-20261130-141500",
+        "lnav.jsonl.1",
+        "lnav.jsonl-unrelated",
+    ):
         (tmp_path / name).touch()
 
     assert [path.name for path in lnav_journal.discover_logs(tmp_path / "lnav.jsonl")] == [
         "lnav.jsonl",
-        "lnav.jsonl.2.gz",
-        "lnav.jsonl.10",
+        "lnav.jsonl-20261130-141500",
+        "lnav.jsonl-20261130-002613",
+        "lnav.jsonl-20261120-002613.gz",
     ]
 
 
 def test_select_logs_uses_time_bounds_for_plain_and_gzip_files(tmp_path: Path) -> None:
     current = tmp_path / "lnav.jsonl"
-    previous = tmp_path / "lnav.jsonl.1.gz"
+    previous = tmp_path / "lnav.jsonl-20261130-002613.gz"
     write_record(current, "2026-07-12T00:00:00Z")
     write_record(previous, "2026-07-10T00:00:00Z", compressed=True)
     os.utime(current, (1783890000, 1783890000))
@@ -104,7 +112,7 @@ def test_select_logs_uses_time_bounds_for_plain_and_gzip_files(tmp_path: Path) -
 
 
 def test_unknown_time_syntax_falls_back_to_all_logs(tmp_path: Path) -> None:
-    logs = [tmp_path / "lnav.jsonl", tmp_path / "lnav.jsonl.1"]
+    logs = [tmp_path / "lnav.jsonl", tmp_path / "lnav.jsonl-20261130-002613"]
 
     bound = lnav_journal.parse_bound("last blue moon", datetime(2026, 7, 12, tzinfo=UTC))
     assert lnav_journal.select_logs(logs, bound, None, False) == logs
@@ -187,7 +195,7 @@ def test_prepared_bounds_keep_the_forwarded_time(value: str, expected: str) -> N
 
 def test_rotation_at_fractional_since_boundary_is_not_lost(tmp_path: Path) -> None:
     current = tmp_path / "lnav.jsonl"
-    previous = tmp_path / "lnav.jsonl.1"
+    previous = tmp_path / "lnav.jsonl-20261130-002613"
     write_record(current, "2026-07-12T12:00:00Z")
     write_record(previous, "2026-07-12T11:00:00Z")
     end = datetime(2026, 7, 12, 11, 0, 0, 400000, tzinfo=UTC).timestamp()

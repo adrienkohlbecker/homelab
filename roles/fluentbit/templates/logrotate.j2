@@ -2,6 +2,12 @@
     daily
     rotate 14
     size 200M
+    # Dated names stay stable across rotations, so the offsite rsync ships
+    # only the newest generation instead of every renamed .N file. The time
+    # of day keeps a forced or repeated run on the same day from colliding
+    # with the daily one. roles/lnav reads this naming.
+    dateext
+    dateformat -%Y%m%d-%H%M%S
 {% if zfs_root %}
     # compress
 {% else %}

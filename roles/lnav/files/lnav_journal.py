@@ -87,17 +87,18 @@ def parse_args(
 
 
 def discover_logs(store: Path = STORE) -> list[Path]:
-    candidates: list[tuple[int, Path]] = []
-    pattern = re.compile(rf"{re.escape(store.name)}\.(\d+)(?:\.gz)?$")
+    """The readable active store, then its dateext rotations newest first.
 
-    if store.is_file() and os.access(store, os.R_OK):
-        candidates.append((0, store))
-    for path in store.parent.glob(f"{store.name}.*"):
-        match = pattern.fullmatch(path.name)
-        if match and path.is_file() and os.access(path, os.R_OK):
-            candidates.append((int(match.group(1)), path))
-
-    return [path for _, path in sorted(candidates, key=lambda item: item[0])]
+    Rotations are named <store>-YYYYMMDD-HHMMSS[.gz] (the fluentbit role's
+    logrotate dateformat), so name order is age order.
+    """
+    pattern = re.compile(rf"{re.escape(store.name)}-\d{{8}}-\d{{6}}(?:\.gz)?")
+    rotated = sorted(
+        (path for path in store.parent.glob(f"{store.name}-*") if pattern.fullmatch(path.name)),
+        key=lambda path: path.name,
+        reverse=True,
+    )
+    return [path for path in [store, *rotated] if path.is_file() and os.access(path, os.R_OK)]
 
 
 def parse_timestamp(value: str) -> float:

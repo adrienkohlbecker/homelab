@@ -161,11 +161,11 @@
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_other","unit":"lnav_other.service","identifier":"lnav_other","level":"info","message":"lnav wrapper other unit","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_other.service"}}
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_verify","unit":"lnav_verify.service","identifier":"lnav_verify","level":"info","message":"lnav wrapper verification","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_verify.service"}}
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_verify","unit":"lnav_verify.service","identifier":"lnav_verify","level":"debug","message":"lnav wrapper debug hidden","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_verify.service"}}
-    - path: /var/log/fluent-bit/lnav.jsonl.1
+    - path: /var/log/fluent-bit/lnav.jsonl-20991231-120000
       content: |
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_rotated","unit":"lnav_rotated.service","identifier":"lnav_rotated","level":"info","message":"lnav wrapper rotated history","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_rotated.service"}}
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_verify","unit":"lnav_verify.service","identifier":"lnav_verify","level":"info","message":"lnav wrapper filtered history","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_verify.service"}}
-    - path: /var/log/fluent-bit/lnav.jsonl.2
+    - path: /var/log/fluent-bit/lnav.jsonl-20991231-090000
       content: |
         {"time":"{{ ansible_date_time.iso8601 }}","host":"lab","service":"lnav_older","unit":"lnav_older.service","identifier":"lnav_older","level":"info","message":"lnav wrapper older history","stream":"journald","fields":{"SYSTEMD_UNIT":"lnav_older.service"}}
   loop_control:

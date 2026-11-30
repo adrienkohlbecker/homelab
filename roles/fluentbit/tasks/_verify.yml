@@ -164,7 +164,7 @@
   changed_when: false
   become: true
 
-# Writes must land at the start of the truncated file: a writer without
+# Writes must land at the start of the recreated file: a writer without
 # O_APPEND would keep its old offset and leave a NUL hole before them.
 - name: _verify | Rotation | live path keeps receiving records
   command:
@@ -172,26 +172,71 @@
       - python3
       - -c
       - |
-        import sys
+        import re, sys
+        from pathlib import Path
 
-        live, rotated, marker = sys.argv[1:4]
-        with open(rotated, "rb") as handle:
-            if not handle.read(1):
-                sys.exit("rotated generation is empty")
-        with open(live, "rb") as handle:
-            data = handle.read()
+        live, marker = Path(sys.argv[1]), sys.argv[2]
+        rotated = [p for p in live.parent.iterdir() if re.fullmatch(r"lnav\.jsonl-\d{8}-\d{6}", p.name)]
+        if len(rotated) != 1 or rotated[0].stat().st_size == 0:
+            sys.exit(f"expected one non-empty dated generation, found {rotated}")
+        data = live.read_bytes()
         if not data.startswith(b"{"):
             sys.exit("live file does not start with a record")
         if marker.encode() not in data:
             sys.exit(1)
       - /var/log/fluent-bit/lnav.jsonl
-      - /var/log/fluent-bit/lnav.jsonl.1
       - rotated_{{ fluentbit_lnav_journald_marker }}
   register: _fluentbit_rotate_check
   changed_when: false
   retries: 30
   delay: 2
   until: _fluentbit_rotate_check.rc == 0
+  become: true
+
+# Thirteen older generations plus the first rotation fill rotate 14, so the
+# second rotation must prune the oldest seed.
+- name: _verify | Rotation | seed older dated generations
+  copy:
+    dest: /var/log/fluent-bit/lnav.jsonl-200001{{ '%02d' | format(item) }}-000000
+    content: "{}\n"
+    owner: root
+    group: adm
+    mode: "0640"
+  loop: "{{ range(1, 14) | list }}"
+  become: true
+
+# A second rotation on the same day must get its own name rather than be
+# skipped, and it moves the marker into a dated generation of its own.
+- name: _verify | Rotation | force a second rotation
+  command: logrotate --force /etc/logrotate.d/fluent-bit-lnav
+  changed_when: false
+  become: true
+
+- name: _verify | Rotation | rotations are distinctly dated and pruned by count
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import gzip, re, sys
+        from pathlib import Path
+
+        directory, marker = Path(sys.argv[1]), sys.argv[2]
+        names = sorted(p.name for p in directory.iterdir() if p.name != "lnav.jsonl")
+        if not all(re.fullmatch(r"lnav\.jsonl-\d{8}-\d{6}(\.gz)?", n) for n in names):
+            sys.exit(f"unexpected generation names: {names}")
+        seeds = [n for n in names if n.startswith("lnav.jsonl-2000")]
+        rotated = [n for n in names if n not in seeds]
+        if len(names) != 14 or seeds[0] != "lnav.jsonl-20000102-000000" or len(rotated) != 2:
+            sys.exit(f"expected the oldest of 13 seeds pruned beside two rotations, found {names}")
+        newest = directory / rotated[-1]
+        opener = gzip.open if newest.suffix == ".gz" else open
+        with opener(newest, "rb") as handle:
+            if marker.encode() not in handle.read():
+                sys.exit(f"{newest} does not hold the post-rotation marker")
+      - /var/log/fluent-bit
+      - rotated_{{ fluentbit_lnav_journald_marker }}
+  changed_when: false
   become: true
 
 - name: _verify | Rotation | daemon was not restarted
