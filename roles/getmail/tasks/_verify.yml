@@ -20,6 +20,7 @@
 
 # Python 3.13+ verifies with VERIFY_X509_STRICT, so the CA carries critical
 # basicConstraints/keyUsage and the leaf a SAN plus serverAuth.
+# Release check: Python's default ssl verify flags.
 - name: _verify | Issue a throwaway CA and imap.gmail.com certificate
   shell: |
     set -euo pipefail
@@ -73,6 +74,7 @@
 # dovecot.service runs with PrivateTmp= and cannot see /var/tmp. The static
 # passdb accepts any username but only the password getmail must send after
 # normalization. Dovecot 2.4 requires the version header.
+# Release check: the packaged Dovecot's config syntax and version header.
 - name: _verify | Configure Dovecot as the Gmail stand-in
   vars:
     password: "{{ gmail_app_password | trim | replace(' ', '') }}"

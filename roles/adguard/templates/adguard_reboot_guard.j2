@@ -6,6 +6,7 @@ set -euo pipefail
 # against root; the site.yml DNS safety gate also guards the Ansible reboot
 # path. NUT's SHUTDOWNCMD bypasses
 # logind on purpose (see roles/nut/templates/upsmon.conf.j2).
+{# Release check: logind still enforces block locks against root. #}
 
 {# udm is excluded: its last-resort dnsmasq failover has no adguard.home
    record, so it can never satisfy check_peers -- it serves degraded DNS,

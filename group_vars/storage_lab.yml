@@ -5,6 +5,7 @@ zfs_trim_pools:
 # Tank and mouse are left out because their HDD leaves do not support trim.
 # On OpenZFS 2.4, a whole-pool `zpool trim` fails on such leaves, even when
 # other vdevs trim. Tank's NVMe special vdev relies on autotrim instead.
+# Release check: whether the release's OpenZFS skips unsupported leaves.
 zfs_pool_properties:
   - { pool: rpool, name: autotrim, value: "on" }
   - { pool: dozer, name: autotrim, value: "on" }

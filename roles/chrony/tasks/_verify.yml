@@ -21,6 +21,7 @@
 # Every loaded source must use NTS, but Resolute's packaged
 # sources.d/ubuntu-ntp-pools.sources is NTS too, so the names must also match
 # to tell whether a sourcedir include pulled Ubuntu's pools in.
+# Release check: the packaged pool file's name and NTS setting.
 - name: _verify | Loaded sources are exactly the managed servers
   vars:
     chrony_verify_loaded: "{{ chrony_verify_authdata.stdout_lines | map('split', ',') | map('first') | unique | sort }}"

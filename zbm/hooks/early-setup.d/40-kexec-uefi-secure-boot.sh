@@ -13,7 +13,7 @@
 # 2. Since 26.04 Ubuntu ships vmlinuz as a PE image (systemd-stub layout) whose
 #    .linux section is an EFI zboot image with a compressed arm64 Image inside.
 #    kexec-tools cannot load that, so the wrapper cuts the payload out and
-#    decompresses it first.
+#    decompresses it first. Release check: the release's vmlinuz layout.
 #
 # kexec_load hands off through kexec-tools' purgatory, which SHA-256-verifies
 # every loaded segment with the MMU off. Uncached, that takes ~30s on the

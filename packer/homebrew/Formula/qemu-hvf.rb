@@ -1,6 +1,7 @@
 # QEMU with the HVF PSCI CPU_ON fix (packer/patches/qemu_11_0_1_hvf_cpu_on.patch, inlined
 # below) so ZFSBootMenu can kexec with several vCPUs on Apple Silicon. Only the aarch64
 # system emulator is built. See notes/zbm_aarch64_kexec_investigation.md, Cause 2.
+# Release check: whether the release's fixtures boot on stock Homebrew QEMU.
 class QemuHvf < Formula
   desc "QEMU aarch64 system emulator with the HVF PSCI CPU_ON fix"
   homepage "https://www.qemu.org/"

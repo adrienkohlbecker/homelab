@@ -6,6 +6,7 @@
 # stop them (systemd 257+ enforces it against root). Fixtures run
 # that guard on their only DNS server, so they start reboot.target through
 # PID1, which has no inhibitors and needs no polkit.
+# Release check: logind still enforces block locks against root.
 - name: Reboot and wait for the host to return
   become: false
   reboot:

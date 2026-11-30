@@ -23,7 +23,7 @@
 # dport. The second publish stands in for Authelia, whose host port carries
 # its own FORWARD scope; the third for AdGuard on the DNS VIP. --cap-add=NET_RAW
 # restores the capability podman 5.x dropped from default_capabilities for the
-# container ping probe.
+# container ping probe. Release check: podman's default capabilities.
 - name: _verify_rig | Run busybox httpd test container with --publish
   command: >
     podman run -d --replace --name firewall_verify_httpd

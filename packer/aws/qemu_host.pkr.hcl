@@ -82,6 +82,7 @@ locals {
       # Resolute's AAVMF (edk2 2025.11) hangs after its banner under TCG's
       # -cpu max; a named core reaches the boot manager in seconds. Cells
       # boot with -cpu host under KVM, so only this smoke test is affected.
+      # Release check: retry -cpu max with the new release's AAVMF.
       smoke_cpu = "neoverse-n1"
     }
   }

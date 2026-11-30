@@ -171,6 +171,7 @@ MINSUPPLIES 1
 # skipping it through logind needs polkit. PID1 has no inhibitors, and root
 # reaches it over its private socket without polkit or D-Bus. Delay-lock
 # holders get no PrepareForShutdown signal, only the normal unit stop.
+{# Release check: logind's inhibitor rules for root and PID1's lack of them. #}
 SHUTDOWNCMD "/usr/bin/systemctl start --no-block --job-mode=replace-irreversibly poweroff.target"
 
 # --------------------------------------------------------------------------

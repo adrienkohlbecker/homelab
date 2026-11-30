@@ -15,6 +15,7 @@ After=systemd-resolved.service
 # DNS server with a route to it, as Netplan 1.2 requests. Without it a
 # statically addressed link (lab's iot VLAN) satisfies the wait at carrier,
 # before DHCP configures the uplink.
+{# Release check: --dns and Netplan's own wait-online flags. #}
 # --timeout pins the upstream default (systemd-networkd-wait-online.service(8)):
 # the oneshot unit has no start timeout of its own, and _verify sizes its boot
 # poll against this bound.

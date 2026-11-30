@@ -97,6 +97,7 @@ http {
     # which trades latency for throughput on large responses.
     ssl_buffer_size        4k;
 
+{# Release check: regenerate for the release's nginx and OpenSSL. #}
     # generated 2026-09-30, TLSRef Guideline v6.0, nginx 1.28.3, OpenSSL 3.5.5, intermediate config, HSTS
     # https://configurator.tlsref.org/#server=nginx&version=1.28.3&config=intermediate&openssl=3.5.5&hsts&guideline=6.0
     ssl_protocols          TLSv1.2 TLSv1.3;

@@ -1,6 +1,8 @@
 [project]
 name = "homelab"
 version = "0.1.0"
+# Release check: the fleet's Python, with the ruff target below and
+# unit_tests/test_role_python_compatibility.py.
 requires-python = ">=3.14"
 dependencies = [
   "ansible>=13.6.0",

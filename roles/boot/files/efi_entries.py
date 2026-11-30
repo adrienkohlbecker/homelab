@@ -46,7 +46,7 @@ def _is_removable_fallback(loader):
 
 def _loader_from_devpath(devpath):
     # efivar 39 renders the media-file path directly after HD(...), without a
-    # File(...) wrapper.
+    # File(...) wrapper. Release check: efibootmgr -v's devpath format.
     loader = re.search(r"(\\EFI\\.*)$", devpath or "", re.IGNORECASE)
     return loader.group(1) if loader else ""
 

@@ -1,7 +1,7 @@
 # Creating without an explicit mode makes the default ACL, rather than chmod,
 # responsible for granting the second publisher access despite umask 077. The
 # checks open the file rather than ask test(1): Resolute's uutils test ignores
-# supplementary groups.
+# supplementary groups. Release check: whether test(1) honours them again.
 - name: _verify | Cross-publisher artifact access works
   shell: |
     set -euo pipefail
