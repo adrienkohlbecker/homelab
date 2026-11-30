@@ -293,7 +293,7 @@ if [ "$INSTALL_TARGET" = "hetzner" ]; then
   apt-get install --yes cloud-init cloud-guest-utils
 
   # The Hetzner cloud-init drop-in the stock hcloud image ships, captured
-  # verbatim under packer/hetzner/ (Noble and Resolute ship the same file). Its
+  # verbatim under packer/hetzner/. Its
   # mirror.hetzner.com package_mirrors and module set make this debootstrapped
   # cloud-init behave like the stock image's: apt_configure points the sources
   # at the Hetzner mirror on first boot. Its default_user is root, but

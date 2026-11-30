@@ -1078,6 +1078,27 @@ ssh_rescue_bulk receive-image
     assert bulk[-2:] == ["root@192.0.2.1", "receive-image"]
 
 
+def test_hetzner_rescue_server_boots_the_catalog_default_release(tmp_path: Path) -> None:
+    log = tmp_path / "hcloud.log"
+    _executable(tmp_path / "bin" / "hcloud", f'#!/bin/sh\necho "$*" >>{shlex.quote(str(log))}\n')
+    env = dict(os.environ)
+    env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
+    script = f"""
+source {shlex.quote(str(HETZNER_SH))}
+KEYNAME=test-key
+rescue_reap_orphan() {{ :; }}
+wait_for_rescue_sshd() {{ :; }}
+ssh_rescue() {{ :; }}
+rescue_create
+"""
+
+    result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    (create,) = [call for call in log.read_text().splitlines() if call.startswith("server create ")]
+    assert f"--image ubuntu-{UBUNTU_RELEASES[DEFAULT_UBUNTU]} " in create
+
+
 @pytest.mark.parametrize(("success_after", "expected_rc", "expected_attempts"), [(3, 0, 3), (41, 1, 40)])
 def test_hetzner_rescue_ssh_wait_is_bounded(
     success_after: int,

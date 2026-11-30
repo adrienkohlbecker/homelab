@@ -104,7 +104,7 @@ swapfile="$mountpoint/swapfile"
 if mountpoint -q "$mountpoint" &&
   ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx "$swapfile"; then
   # fallocate, not a dd zero-fill: swapon accepts the preallocated file on this
-  # ext4/noble host, and it is instant. A multi-GiB zero-fill would instead hold
+  # ext4/resolute host, and it is instant. A multi-GiB zero-fill would instead hold
   # the oneshot in activating for ~40s while it floods page cache -- and since
   # the readiness dirs above are already staged, that delay would needlessly keep
   # the unit (and any later swap-dependent ordering) busy in the boot path.

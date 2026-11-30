@@ -2,10 +2,10 @@
 # Put the qemu-host image on the release GA kernel before anything else is
 # provisioned on it.
 #
-# The stock Ubuntu AMI boots linux-aws, a rolling flavour that does not track
-# the release GA kernel: on noble it is 7.0 where linux-generic -- what the
-# fixtures, lab, and the rest of the fleet run -- is 6.8. A CI host exercising
-# a different kernel than the fleet has already cost us once, when the newer
+# The stock Ubuntu AMI boots linux-aws, a rolling flavour that need not track
+# the release GA kernel that linux-generic -- what the fixtures, lab, and the
+# rest of the fleet run -- pins. A CI host exercising a different kernel than
+# the fleet has already cost us once, when the newer
 # kernel started mediating AF_UNIX in AppArmor and the packaged passt profile
 # had no rule for it. Grub boots the highest version it finds, so the AWS
 # kernel has to be gone before the reboot, not merely outranked by policy.

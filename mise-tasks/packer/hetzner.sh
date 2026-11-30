@@ -81,9 +81,13 @@ else:
 }
 
 rescue_create() {
+  local base_image
   rescue_reap_orphan
-  echo "==> creating temp $TYPE server $SERVER"
-  hcloud server create --name "$SERVER" --type "$TYPE" --image ubuntu-24.04 --ssh-key "$KEYNAME" >/dev/null
+  # The upload overwrites the whole disk, so the base image only has to exist
+  # on Hetzner. The catalog default is the fleet release, which fox runs there.
+  base_image="ubuntu-$(yq -r '.releases[.default].version' data/ubuntu_releases.yml)"
+  echo "==> creating temp $TYPE server $SERVER from $base_image"
+  hcloud server create --name "$SERVER" --type "$TYPE" --image "$base_image" --ssh-key "$KEYNAME" >/dev/null
   RESCUE_ID=$(hcloud server describe "$SERVER" -o format='{{.ID}}')
   RESCUE_IP=$(hcloud server ip "$SERVER")
   echo "==> server $RESCUE_ID up at $RESCUE_IP"
@@ -236,7 +240,7 @@ main() {
   trap rescue_cleanup EXIT
   rescue_create
 
-  # The rescue server was created from a stock ubuntu-24.04 image, so /dev/sda
+  # The rescue server was created from a stock Ubuntu image, so /dev/sda
   # already carries that image's GPT (backup header at the true ~76G disk end)
   # and its filesystems. We stream a smaller raw image onto the front with
   # conv=sparse, which never touches the tail -- leaving a stale backup GPT and
