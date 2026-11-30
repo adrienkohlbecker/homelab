@@ -13,12 +13,9 @@
 # reached only under genuine exhaustion. See
 # notes/swap_strategy.md.
 [zram0]
-# Size = min(ram, max-zram-size), via zram-fraction + max-zram-size.
-# fraction 1.0 means "up to all of RAM", capped at the MB below
-# -- so a small box gets ~RAM, a big box the cap. The cap also stops a
-# worst-case incompressible fill (stored ~1:1) from consuming more RAM
-# than the box has.
-zram-fraction = 1.0
-max-zram-size = {{ (swap_zram_size | human_to_bytes) // 1048576 }}
+# Up to all of RAM, capped at the MB below -- so a small box gets ~RAM, a
+# big box the cap. The cap also stops a worst-case incompressible fill
+# (stored ~1:1) from consuming more RAM than the box has.
+zram-size = min(ram, {{ (swap_zram_size | human_to_bytes) // 1048576 }})
 compression-algorithm = {{ swap_zram_algorithm }}
 swap-priority = 100

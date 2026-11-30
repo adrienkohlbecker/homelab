@@ -67,7 +67,7 @@
     fail_msg: >-
       zram0 is {{ _actual_mb }} MB, expected ~{{ _expected_mb }} MB (min of
       configured {{ swap_zram_size }} and MemTotal {{ ansible_memtotal_mb }} MB)
-      -- check zram-fraction/max-zram-size in zram-generator.conf.
+      -- check zram-size in zram-generator.conf.
 
 - name: _verify | Resolve partition device path
   when: swap_partition is defined
