@@ -305,14 +305,18 @@ dir = "{{config_root}}/terraform"
 env = { UPTIMEROBOT_API_KEY = "op://Lab/2fm4dcx43zxith3mltbtn5lsdq/password" }
 run = 'HCLOUD_TOKEN="$HCLOUD_TOKEN_OP" op run -- tofu "$@"'
 
+# Unbuffered so a run redirected to a file (an agent's background job) shows
+# each task as it starts rather than in block-sized bursts or only at exit.
 [tasks."ansible"]
 description = "ansible-playbook against site.yml (forwards args)"
+env = { PYTHONUNBUFFERED = "1" }
 run = 'ansible-playbook site.yml "$@"'
 
 # Dry run, so agents may run it without a prompt. ansible.cfg always diffs,
 # so a changed secret-bearing template still prints its rendered content.
 [tasks."ansible:check"]
 description = "ansible-playbook --check against site.yml (forwards args)"
+env = { PYTHONUNBUFFERED = "1" }
 run = 'ansible-playbook site.yml --check "$@"'
 
 # worktree:add / rm / merge / finish / update live under mise-tasks/worktree/
