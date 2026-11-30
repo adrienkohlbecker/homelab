@@ -114,7 +114,7 @@ class TestRoleMeta:
             ([1], "arm entries must be strings"),
             (["minimal"], "not in machines"),
             (["lab", "lab"], "duplicate arm machine"),
-            (["lab", "lab:resolute"], "duplicate arm machine"),
+            (["lab", f"lab:{matrix.DEFAULT_UBUNTU}"], "duplicate arm machine"),
             (["bogus"], "not in machines"),
         ],
     )
@@ -233,7 +233,7 @@ class TestSkip:
     def test_explicit_default_release_skip_is_rejected(self) -> None:
         _make_role(
             "svc",
-            {"machines": {"lab": None, "minimal": None}, "skip": {"minimal:resolute": "flaky"}},
+            {"machines": {"lab": None, "minimal": None}, "skip": {f"minimal:{matrix.DEFAULT_UBUNTU}": "flaky"}},
         )
         with pytest.raises(matrix.RoleTestConfigError, match="cancels the base cell"):
             matrix.load_role_test_config("svc")
