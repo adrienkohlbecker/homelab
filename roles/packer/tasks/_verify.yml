@@ -190,9 +190,8 @@
   delay: 3
   until: packer_public_resolve.rc == 0
 
-# show-server-state keeps one JSON schema from systemd 255 through 259.
-# Global DNS= servers are type "system"; a TLS verified level proves the
-# query above negotiated DoT rather than only configuring it.
+# In show-server-state, global DNS= servers are type "system"; a TLS verified
+# level proves the query above negotiated DoT rather than only configuring it.
 - name: _verify | DNS-over-TLS carried the query to the configured resolver
   become: true
   vars:

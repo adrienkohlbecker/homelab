@@ -268,8 +268,7 @@ build {
   }
 
   provisioner "shell" {
-    # `env` applies the block below after sudo has reset the environment, so
-    # neither classic sudo nor Resolute's sudo-rs needs to preserve it.
+    # sudo resets the environment, so `env` applies the block below after it.
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     inline          = ["bash /home/vagrant/provision.sh"]
     env = merge(local.variants[source.name].env, {

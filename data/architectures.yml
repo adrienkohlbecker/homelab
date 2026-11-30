@@ -12,7 +12,7 @@ x86_64:
     # virtio-gpu with a VGA BIOS, so SeaBIOS and GRUB draw on it too.
     display_device: virtio-vga
     cloud_image_suffix: amd64
-    # Ubuntu 24.04 dropped the legacy non-4M names.
+    # Ubuntu ships only the 4M firmware images.
     uefi_firmware:
       linux:
         code: /usr/share/OVMF/OVMF_CODE_4M.fd
