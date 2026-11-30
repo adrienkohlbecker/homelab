@@ -8,10 +8,12 @@
 # changes.
 #
 # Why docker buildx instead of podman build:
-# - upstream's Dockerfile uses BuildKit heredocs (RUN <<-EOF) and
-#   --mount=type=cache, which podman 4.9 / buildah 1.33 can't parse
-# - docker buildx spawns a BuildKit container (moby/buildkit) that
-#   handles these natively, connected to podman via its socket
+# - upstream's Dockerfile is written for BuildKit: heredocs (RUN <<-EOF)
+#   and --mount=type=cache
+# - the registry layer cache below is BuildKit's format, shared by local
+#   builds and the CI job, which builds on docker-in-docker
+# - locally, docker buildx spawns a BuildKit container (moby/buildkit)
+#   connected to podman via its socket
 # - this keeps the build on the upstream Dockerfile and its build script
 #
 # Requires: docker-ce-cli + docker-buildx-plugin, podman socket active.

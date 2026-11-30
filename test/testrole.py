@@ -142,8 +142,9 @@ def run_test(
                 f"test_base_prerequisites={str(base_prerequisites).lower()}",
             )
             if m.machine == "minimal" and m.role != "cleanup":
-                # Avoid validating the cloud image's newer snapd unit against
-                # the older systemd shipped by the fixture.
+                # The cleanup role removes snapd from every host early in
+                # site.yml, so other roles' cells start without it too; the
+                # cleanup cell keeps it to exercise that removal.
                 m.ssh_command("sudo", "apt-get", "purge", "--autoremove", "--yes", "snapd")
 
         site_yml = str(m.workdir_path / "site.yml")
