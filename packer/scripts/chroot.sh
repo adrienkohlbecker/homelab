@@ -85,34 +85,19 @@ apt-get upgrade --yes
 apt-mark hold 'grub*'
 
 # Defer image generation until the storage and console configuration is ready.
-# Dracut kernel hooks invoke dracut directly, while initramfs-tools hooks use
-# update-initramfs; divert the selected backend so every postinst is deferred.
-# Twin of initramfs_use_dracut and initramfs_packages in group_vars/all/main.yml:
-# every release after Noble uses Dracut.
-case "$UBUNTU_NAME" in
-noble)
-  initramfs_packages=(initramfs-tools)
-  initramfs_command=/usr/sbin/update-initramfs
-  zfs_initramfs_package=zfs-initramfs
-  initramfs_policy_source="${CHROOT_FILES}/modules_most"
-  initramfs_policy_target=/etc/initramfs-tools/conf.d/modules-most
-  # -c because the diverted package hooks have not created any images yet.
-  initramfs_build=(update-initramfs -c -k all)
-  ;;
-*)
-  # dracut-core accepts 3cpio for its cpio dependency, but
-  # dracut-initramfs-restore runs cpio to unpack the shutdown image, without
-  # which the pools are not exported at shutdown.
-  initramfs_packages=(dracut cpio)
-  initramfs_command=/usr/bin/dracut
-  zfs_initramfs_package=zfs-dracut
-  initramfs_policy_source="${CHROOT_FILES}/dracut_host.conf"
-  initramfs_policy_target=/etc/dracut.conf.d/90_host.conf
-  # The installer chroot cannot detect the booted target hardware. The first
-  # image is generic; later on-host builds use the host-only policy.
-  initramfs_build=(dracut --no-hostonly --force --regenerate-all)
-  ;;
-esac
+# Dracut kernel hooks invoke dracut directly; divert it so every postinst is
+# deferred. Twin of initramfs_packages in group_vars/all/main.yml.
+# dracut-core accepts 3cpio for its cpio dependency, but
+# dracut-initramfs-restore runs cpio to unpack the shutdown image, without
+# which the pools are not exported at shutdown.
+initramfs_packages=(dracut cpio)
+initramfs_command=/usr/bin/dracut
+zfs_initramfs_package=zfs-dracut
+initramfs_policy_source="${CHROOT_FILES}/dracut_host.conf"
+initramfs_policy_target=/etc/dracut.conf.d/90_host.conf
+# The installer chroot cannot detect the booted target hardware. The first
+# image is generic; later on-host builds use the host-only policy.
+initramfs_build=(dracut --no-hostonly --force --regenerate-all)
 dpkg-divert --local --rename --add "$initramfs_command"
 ln -s /bin/true "$initramfs_command"
 
@@ -285,14 +270,6 @@ EOF
 
 if [ "$KEEP_POOLS" != 1 ]; then
   install_boot_loader
-fi
-
-# Enable tmp mount. Noble ships tmp.mount as a disabled template under
-# /usr/share/systemd/; enable it by path, which links it. Resolute ships
-# /usr/lib/systemd/system/tmp.mount already enabled, so there is nothing to do.
-
-if [ -f /usr/share/systemd/tmp.mount ]; then
-  systemctl enable /usr/share/systemd/tmp.mount
 fi
 
 # Add more packages

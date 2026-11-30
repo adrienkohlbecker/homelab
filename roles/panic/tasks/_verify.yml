@@ -2,7 +2,6 @@
 # for the real root so a slow root-pool import cannot trip the hung-task panic.
 # The fixture image predates this checkout's policy, so install and rebuild.
 - name: _verify | Exercise the Dracut panic policy exclusion
-  when: initramfs_use_dracut
   block:
     - name: _verify | Install the shared Dracut policy
       import_role:

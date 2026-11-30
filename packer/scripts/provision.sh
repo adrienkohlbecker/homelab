@@ -56,7 +56,7 @@ set -euxo pipefail
 # script: packer uploads them all to /home/vagrant, and a bare-metal install
 # stages them in one directory.
 SCRIPTS_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-ROLE_FILES=(console-setup keyboard modules_most dracut_host.conf)
+ROLE_FILES=(console-setup keyboard dracut_host.conf)
 
 fail() {
   echo "${0##*/}: $*" >&2
@@ -874,8 +874,8 @@ if [ "$KEEP_POOLS" != 1 ]; then
 fi
 
 # Ship the pool cache so the image imports its data pools. Copied after the
-# chroot, so the image's first initramfs, built in there, embeds none: Noble's
-# initramfs-tools would carry the data pools' entries into early boot.
+# chroot, so the image's first initramfs, built in there, cannot carry the data
+# pools' entries into early boot.
 mkdir -p /mnt/etc/zfs
 cp /etc/zfs/zpool.cache /mnt/etc/zfs/zpool.cache
 

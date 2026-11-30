@@ -1,7 +1,7 @@
 # Functional checks for the console role. The converge proves apt + copy +
 # image generation exit-coded cleanly; these checks verify that the live VT
-# carries the AZERTY keymap and that the generated image carries the console
-# policy (source configuration on Noble, a compiled AZERTY keymap on Resolute).
+# carries the AZERTY keymap and that the generated Dracut image carries it
+# compiled.
 #
 # We reboot at the top of the verify so the keymap check sees what the boot
 # chain applies, not just the live setupcon run from converge. Costs one extra
@@ -26,31 +26,18 @@
     | length == 0
   become: true
 
-# initramfs-tools copies the policy files; Dracut console-setup compiles them
-# into a keymap and a small setupcon script without the source configuration.
+# Dracut console-setup compiles the policy files into a keymap and a small
+# setupcon script without the source configuration.
 #
 # Minimal boots a pre-baked initrd outside /boot. Deployment-shaped fixtures
 # provide the per-kernel initrd inspected here.
-- name: _verify | Inspect the current kernel's initrd
+- name: _verify | Dracut image contains a French AZERTY keymap
   when: not qemu_test_minimal
-  block:
-    - name: _verify | Initrd bundles console-setup + keyboard configs
-      when: not initramfs_use_dracut
-      command: lsinitramfs /boot/initrd.img-{{ ansible_kernel }}
-      register: _console_initrd
-      changed_when: false
-      failed_when: >-
-        not (['etc/default/console-setup', 'etc/default/keyboard']
-             is subset(_console_initrd.stdout_lines))
-      become: true
-
-    - name: _verify | Dracut image contains a French AZERTY keymap
-      when: initramfs_use_dracut
-      command: >-
-        lsinitrd --file etc/console-setup/cached_UTF-8_del.kmap
-        /boot/initrd.img-{{ ansible_kernel }}
-      register: _console_dracut_keymap
-      changed_when: false
-      failed_when: >-
-        _console_dracut_keymap.stdout is not search('(?m)^keycode\\s+16\\s+=\\s+\\+?(a|U\\+0061)\\s')
-      become: true
+  command: >-
+    lsinitrd --file etc/console-setup/cached_UTF-8_del.kmap
+    /boot/initrd.img-{{ ansible_kernel }}
+  register: _console_dracut_keymap
+  changed_when: false
+  failed_when: >-
+    _console_dracut_keymap.stdout is not search('(?m)^keycode\\s+16\\s+=\\s+\\+?(a|U\\+0061)\\s')
+  become: true

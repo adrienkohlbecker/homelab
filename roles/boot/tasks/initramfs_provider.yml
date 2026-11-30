@@ -1,14 +1,9 @@
-# Configure the selected provider before its package hooks can generate images.
+# Configure Dracut before its package hooks can generate images.
 - name: initramfs_provider | Install the provider configuration
-  vars:
-    boot_initramfs_policy: >-
-      {{ {'src': 'dracut_host.conf', 'dest': '/etc/dracut.conf.d/90_host.conf'}
-         if initramfs_use_dracut
-         else {'src': 'modules_most', 'dest': '/etc/initramfs-tools/conf.d/modules-most'} }}
   block:
     - name: initramfs_provider | Create the provider configuration directory
       file:
-        path: "{{ boot_initramfs_policy.dest | dirname }}"
+        path: /etc/dracut.conf.d
         state: directory
         owner: root
         group: root
@@ -19,13 +14,13 @@
     - name: initramfs_provider | Configure the release boot image policy
       when: not (ansible_check_mode and boot_initramfs_directory.changed)
       copy:
-        src: "{{ boot_initramfs_policy.src }}"
-        dest: "{{ boot_initramfs_policy.dest }}"
+        src: dracut_host.conf
+        dest: /etc/dracut.conf.d/90_host.conf
         owner: root
         group: root
         mode: "0644"
         backup: true
-        validate: "{{ 'bash' if initramfs_use_dracut else 'sh' }} -n %s"
+        validate: bash -n %s
       register: boot_initramfs_config
       become: true
 

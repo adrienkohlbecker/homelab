@@ -82,7 +82,7 @@ FULL_UNIVERSE_RE = re.compile(r"^(" + "|".join(FULL_UNIVERSE_PATTERNS) + r")$")
 # own files among them.
 KEEP_POOLS_PATTERNS: list[str] = [
     r"packer/scripts/.+",
-    r"roles/boot/files/(modules_most|dracut_host\.conf)",
+    r"roles/boot/files/dracut_host\.conf",
     r"roles/console/files/(console-setup|keyboard)",
 ]
 KEEP_POOLS_RE = re.compile(r"^(" + "|".join(KEEP_POOLS_PATTERNS) + r")$")
