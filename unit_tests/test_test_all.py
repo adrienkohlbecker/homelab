@@ -18,7 +18,7 @@ def repo(tmp_path: Path) -> Path:
     """A checkout whose matrix lists three cells and whose testrole.py fails
     any role named in failing.txt, logging each invocation's arguments."""
     (tmp_path / "test").mkdir()
-    matrix = "".join(f"lab\tnoble\t{role}\n" for role in ROLES)
+    matrix = "".join(f"lab\tresolute\t{role}\n" for role in ROLES)
     (tmp_path / "test" / "matrix.py").write_text(f"#!/bin/sh\nprintf '{matrix.encode('unicode_escape').decode()}'\n")
     (tmp_path / "test" / "testrole.py").write_text(
         '#!/bin/sh\necho "$*" >>calls.txt\nrole=$5\n'
@@ -63,14 +63,14 @@ def test_reprints_each_failed_cells_evidence(repo: Path) -> None:
     result, _ = run(repo, failing=("bravo",))
 
     assert result.returncode != 0
-    assert "lab.noble.bravo (log: test/out/lab.noble.bravo.output.ansi)\n│ evidence of bravo\n" in result.stdout
+    assert "lab.resolute.bravo (log: test/out/lab.resolute.bravo.output.ansi)\n│ evidence of bravo\n" in result.stdout
     assert "alpha" not in result.stdout
 
 
 def test_lists_failed_cells_as_mise_invocations(repo: Path) -> None:
     result, _ = run(repo, failing=("bravo",))
 
-    assert "  mise run test:role -- bravo --machine lab --ubuntu noble  (exit 1)\n" in result.stdout
+    assert "  mise run test:role -- bravo --machine lab --ubuntu resolute  (exit 1)\n" in result.stdout
 
 
 def test_retry_starts_cells_an_interrupt_skipped(repo: Path) -> None:
@@ -87,7 +87,7 @@ def test_retry_starts_cells_an_interrupt_skipped(repo: Path) -> None:
 
 
 def write_matrix(repo: Path, roles: tuple[str, ...]) -> None:
-    lines = "".join(f"lab\\tnoble\\t{role}\\n" for role in roles)
+    lines = "".join(f"lab\\tresolute\\t{role}\\n" for role in roles)
     (repo / "test" / "matrix.py").write_text(f"#!/bin/sh\nprintf '{lines}'\n")
 
 

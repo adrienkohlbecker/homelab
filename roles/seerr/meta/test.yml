@@ -1,4 +1,0 @@
-# Noble: Podman 4 and crun 1.14 apply its +1000 --uidmap override, which
-# routes the image's non-root user to the host seerr user.
-ubuntu:
-  - noble

@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import load_repo_module
-from matrix import DEFAULT_UBUNTU, OTHER_UBUNTUS
+from conftest import FUTURE_UBUNTU, load_repo_module
+from matrix import DEFAULT_UBUNTU
 
 upload = load_repo_module("mise-tasks/packer/upload-s3.py", name="upload_s3")
 hydrate = load_repo_module("mise-tasks/ci/hydrate-qemu-images.py", name="hydrate_qemu_images")
@@ -38,7 +38,7 @@ def _args(**overrides: object) -> argparse.Namespace:
         "machine": "lab",
         "region": "eu-central-1",
         "source_sha": "d" * 40,
-        "ubuntu": "noble",
+        "ubuntu": "resolute",
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -56,8 +56,8 @@ class TestImageStore:
     def test_both_architectures_use_one_regional_store_with_distinct_prefixes(self) -> None:
         assert upload.image_store("x86_64") == ("homelab-ci-images", "eu-central-1")
         assert upload.image_store("aarch64") == ("homelab-ci-images", "eu-central-1")
-        assert upload.image_prefix("x86_64", "noble", "lab") == "x86/noble/lab"
-        assert upload.image_prefix("aarch64", "noble", "lab") == "arm/noble/lab"
+        assert upload.image_prefix("x86_64", "resolute", "lab") == "x86/resolute/lab"
+        assert upload.image_prefix("aarch64", "resolute", "lab") == "arm/resolute/lab"
         assert {"aarch64", "x86_64"} == upload.VALID_ARCHITECTURES
 
     def test_store_matches_terraform(self) -> None:
@@ -92,11 +92,12 @@ class TestParseArgs:
         [
             (None, [], DEFAULT_UBUNTU),
             ("", [], DEFAULT_UBUNTU),
-            (OTHER_UBUNTUS[0], [], OTHER_UBUNTUS[0]),
-            (OTHER_UBUNTUS[0], ["--ubuntu", DEFAULT_UBUNTU], DEFAULT_UBUNTU),
+            (FUTURE_UBUNTU, [], FUTURE_UBUNTU),
+            (FUTURE_UBUNTU, ["--ubuntu", DEFAULT_UBUNTU], DEFAULT_UBUNTU),
         ],
         ids=["unset", "empty", "env", "cli_over_env"],
     )
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_release_selects_the_artifact_directory(
         self,
         tmp_path: Path,
@@ -135,8 +136,8 @@ def test_upload_targets_architecture_prefix(
 
     assert upload.main() == 0
     output = capsys.readouterr().out
-    assert f"target:   s3://homelab-ci-images/{prefix}/noble/lab/{args.build_id}/" in output
-    assert f"DRY RUN: would write pointer {prefix}/noble/lab/promoted.json" in output
+    assert f"target:   s3://homelab-ci-images/{prefix}/resolute/lab/{args.build_id}/" in output
+    assert f"DRY RUN: would write pointer {prefix}/resolute/lab/promoted.json" in output
 
 
 class TestSourceSha:
@@ -188,7 +189,7 @@ class TestPointerBody:
         assert body == (
             '{\n  "architecture": "x86_64",\n  "build_id": "ci-42-gdeadbeef0000",\n'
             '  "machine": "lab",\n  "rollback_build_ids": [\n    "previous"\n  ],\n'
-            f'  "source_sha": "{"d" * 40}",\n  "ubuntu": "noble"\n}}\n'
+            f'  "source_sha": "{"d" * 40}",\n  "ubuntu": "resolute"\n}}\n'
         )
 
 
@@ -237,7 +238,7 @@ class TestManifest:
             "machine": "lab",
             "format_version": 2,
             "source_sha": "d" * 40,
-            "ubuntu": "noble",
+            "ubuntu": "resolute",
             "build_id": "ci-42-gdeadbeef0000",
         }
         manifest_path = tmp_path / "manifest.json"
@@ -256,7 +257,7 @@ class TestManifest:
             "bundle": {"name": "disks.tar.zst", "sha256": "a" * 64},
             "machine": "lab",
             "source_sha": "d" * 40,
-            "ubuntu": "noble",
+            "ubuntu": "resolute",
             "build_id": "ci-42-gdeadbeef0000",
             "files": [{"name": "disk.raw", "size": 4}],
         }
@@ -552,12 +553,12 @@ class TestDownloadStream:
 
         monkeypatch.setattr(hydrate.subprocess, "Popen", popen)
 
-        with hydrate.download_s3_stream(_args(), "x86/noble/lab/build/disks.tar.zst") as stream:
+        with hydrate.download_s3_stream(_args(), "x86/resolute/lab/build/disks.tar.zst") as stream:
             assert stream.read() == b"bundle"
 
         assert process is not None
         assert process.args[-4:] == ["-", "--only-show-errors", "--checksum-mode", "ENABLED"]
-        assert "s3://homelab-ci-images/x86/noble/lab/build/disks.tar.zst" in process.args
+        assert "s3://homelab-ci-images/x86/resolute/lab/build/disks.tar.zst" in process.args
 
     def test_failed_download_is_not_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         process = self.FakeProcess([], stdout=subprocess.PIPE)
@@ -579,7 +580,7 @@ class TestDownloadStream:
 
 class TestLocalCache:
     def _hydrated_tree(self, tmp_path: Path) -> tuple[Path, argparse.Namespace, object]:
-        target = tmp_path / "noble" / "lab"
+        target = tmp_path / "resolute" / "lab"
         target.mkdir(parents=True)
         disk = target / "packer-ubuntu-1.raw"
         efivars = target / "efivars.fd"
@@ -677,18 +678,18 @@ class TestRetention:
             lambda _argv: json.dumps(
                 {
                     "Contents": [
-                        {"Key": "x86/noble/lab/promoted.json", "LastModified": "2026-01-03T00:00:00Z"},
-                        {"Key": "x86/noble/lab/b1/manifest.json", "LastModified": "2026-01-01T00:00:00Z"},
-                        {"Key": "x86/noble/lab/b1/disks.tar.zst", "LastModified": "2026-01-02T00:00:00Z"},
+                        {"Key": "x86/resolute/lab/promoted.json", "LastModified": "2026-01-03T00:00:00Z"},
+                        {"Key": "x86/resolute/lab/b1/manifest.json", "LastModified": "2026-01-01T00:00:00Z"},
+                        {"Key": "x86/resolute/lab/b1/disks.tar.zst", "LastModified": "2026-01-02T00:00:00Z"},
                     ]
                 }
             ),
         )
 
-        assert upload.list_build_objects("bucket", "x86/noble/lab", "region") == {
+        assert upload.list_build_objects("bucket", "x86/resolute/lab", "region") == {
             "b1": {
                 "last_modified": "2026-01-02T00:00:00Z",
-                "keys": ["x86/noble/lab/b1/manifest.json", "x86/noble/lab/b1/disks.tar.zst"],
+                "keys": ["x86/resolute/lab/b1/manifest.json", "x86/resolute/lab/b1/disks.tar.zst"],
             }
         }
 
@@ -731,7 +732,7 @@ class TestConditionalWrites:
         calls = self._fake_aws(monkeypatch)
         current = '"abc"'
 
-        upload.write_pointer("bucket", "x86/noble/lab/promoted.json", "new body\n", "region", current)
+        upload.write_pointer("bucket", "x86/resolute/lab/promoted.json", "new body\n", "region", current)
 
         assert calls[0][calls[0].index("--if-match") + 1] == '"abc"'
         assert "--if-none-match" not in calls[0]
@@ -740,7 +741,7 @@ class TestConditionalWrites:
     def test_first_pointer_requires_the_key_to_be_absent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = self._fake_aws(monkeypatch)
 
-        upload.write_pointer("bucket", "x86/noble/lab/promoted.json", "body\n", "region", None)
+        upload.write_pointer("bucket", "x86/resolute/lab/promoted.json", "body\n", "region", None)
 
         assert calls[0][calls[0].index("--if-none-match") + 1] == "*"
 
@@ -749,7 +750,7 @@ class TestConditionalWrites:
         self._fake_aws(monkeypatch, returncode=254, stderr=f"An error occurred ({error}) when calling PutObject")
 
         with pytest.raises(SystemExit, match="changed during promotion"):
-            upload.write_pointer("bucket", "x86/noble/lab/promoted.json", "body\n", "region", None)
+            upload.write_pointer("bucket", "x86/resolute/lab/promoted.json", "body\n", "region", None)
 
     def test_existing_manifest_is_never_overwritten(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         calls = self._fake_aws(monkeypatch, returncode=254, stderr="An error occurred (PreconditionFailed)")
@@ -757,33 +758,33 @@ class TestConditionalWrites:
         manifest.write_text("{}\n")
 
         with pytest.raises(SystemExit, match="refusing to overwrite existing object"):
-            upload.publish_manifest("bucket", manifest, "x86/noble/lab/b1/manifest.json", "region")
+            upload.publish_manifest("bucket", manifest, "x86/resolute/lab/b1/manifest.json", "region")
         assert calls[0][calls[0].index("--if-none-match") + 1] == "*"
 
     def test_other_write_failures_propagate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._fake_aws(monkeypatch, returncode=254, stderr="An error occurred (AccessDenied)")
 
         with pytest.raises(subprocess.CalledProcessError):
-            upload.write_pointer("bucket", "x86/noble/lab/promoted.json", "body\n", "region", None)
+            upload.write_pointer("bucket", "x86/resolute/lab/promoted.json", "body\n", "region", None)
 
     def test_reads_object_etag_without_body(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._fake_aws(monkeypatch, stdout='{"ETag": "\\"abc\\""}')
 
-        assert upload.object_etag("bucket", "x86/noble/lab/promoted.json", "region") == '"abc"'
+        assert upload.object_etag("bucket", "x86/resolute/lab/promoted.json", "region") == '"abc"'
 
     def test_missing_object_reads_as_absent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._fake_aws(
             monkeypatch, returncode=254, stderr="An error occurred (404) when calling the HeadObject operation"
         )
 
-        assert upload.object_etag("bucket", "x86/noble/lab/promoted.json", "region") is None
+        assert upload.object_etag("bucket", "x86/resolute/lab/promoted.json", "region") is None
 
     @pytest.mark.parametrize("error", ["AccessDenied", "InternalError"])
     def test_unreadable_object_is_not_treated_as_absent(self, monkeypatch: pytest.MonkeyPatch, error: str) -> None:
         self._fake_aws(monkeypatch, returncode=254, stderr=f"An error occurred ({error})")
 
         with pytest.raises(subprocess.CalledProcessError):
-            upload.object_etag("bucket", "x86/noble/lab/promoted.json", "region")
+            upload.object_etag("bucket", "x86/resolute/lab/promoted.json", "region")
 
     def test_unreadable_bundle_stops_before_upload(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         (tmp_path / "packer-ubuntu-1.raw").write_bytes(b"disk")
@@ -807,7 +808,7 @@ class TestConditionalWrites:
             "--bucket",
             "homelab-ci-images",
             "--key",
-            "x86/noble/lab/ci-42-gdeadbeef0000/disks.tar.zst",
+            "x86/resolute/lab/ci-42-gdeadbeef0000/disks.tar.zst",
         ]
 
 
@@ -820,14 +821,14 @@ class TestResolveImage:
             "build_id": None,
             "machine": "lab",
             "region": "eu-central-1",
-            "ubuntu": "noble",
+            "ubuntu": "resolute",
         }
         base.update(arg_overrides)
         args = argparse.Namespace(**base)
         return hydrate.resolve_image(args)
 
     def test_reads_build_id_from_pointer(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        body = upload.pointer_body(_args(build_id="ci-7-gabc", machine="lab", ubuntu="noble"), ["ci-7-gabc"])
+        body = upload.pointer_body(_args(build_id="ci-7-gabc", machine="lab", ubuntu="resolute"), ["ci-7-gabc"])
         assert self._resolve(monkeypatch, body) == hydrate.ImageSelection("ci-7-gabc", "d" * 40)
 
     def test_reads_arm_pointer_from_selected_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -865,7 +866,7 @@ class TestResolveImage:
                 "300",
                 "s3",
                 "cp",
-                f"s3://{args.bucket}/arm/noble/lab/promoted.json",
+                f"s3://{args.bucket}/arm/resolute/lab/promoted.json",
                 "-",
             ]
         ]
@@ -877,12 +878,12 @@ class TestResolveImage:
 
     @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
     def test_unlabelled_pointer_is_rejected(self, monkeypatch: pytest.MonkeyPatch, architecture: str) -> None:
-        body = json.dumps({"build_id": "legacy", "machine": "lab", "ubuntu": "noble"})
+        body = json.dumps({"build_id": "legacy", "machine": "lab", "ubuntu": "resolute"})
 
         with pytest.raises(SystemExit, match="architecture mismatch"):
             self._resolve(monkeypatch, body, architecture=architecture)
 
-    @pytest.mark.parametrize(("field", "value"), [("machine", "pug"), ("ubuntu", "resolute")])
+    @pytest.mark.parametrize(("field", "value"), [("machine", "pug"), ("ubuntu", FUTURE_UBUNTU)])
     def test_mismatch_raises(self, monkeypatch: pytest.MonkeyPatch, field: str, value: str) -> None:
         body = upload.pointer_body(_args(**{field: value}), ["ci-42-gdeadbeef0000"])
         with pytest.raises(SystemExit, match=f"{field} mismatch"):

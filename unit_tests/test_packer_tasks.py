@@ -17,8 +17,8 @@ import jinja2
 import machine
 import pytest
 import yaml
-from conftest import load_repo_module
-from matrix import DEFAULT_UBUNTU
+from conftest import FUTURE_UBUNTU, load_repo_module
+from matrix import DEFAULT_UBUNTU, UBUNTU_RELEASES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUILD_SH = REPO_ROOT / "mise-tasks" / "packer" / "build.sh"
@@ -62,7 +62,7 @@ def _environment(tmp_path: Path, ubuntus: str) -> dict[str, str]:
     return env
 
 
-@pytest.mark.parametrize("requested", [("noble", "resolute"), ()])
+@pytest.mark.parametrize("requested", [(FUTURE_UBUNTU, DEFAULT_UBUNTU), ()])
 def test_build_runs_once_per_ubuntu(tmp_path: Path, requested: tuple[str, ...]) -> None:
     ubuntus = requested or (DEFAULT_UBUNTU,)
     fake_bin = tmp_path / "bin"
@@ -123,9 +123,9 @@ def _fake_hetzner_build(tmp_path: Path, packer_status: int = 0) -> tuple[dict[st
         """printf '{"builds":[{"name":"ubuntu","custom_data":{"source":"hetzner"}}]}' >"$dir/packer-manifest.json"\n"""
         f"exit {packer_status}\n",
     )
-    env = _environment(tmp_path, "noble")
+    env = _environment(tmp_path, "resolute")
     env.update(PATH=f"{fake_bin}:{env['PATH']}", usage_no_publish="false", usage_sources="hetzner lab")
-    return env, tmp_path / "homelab_ci" / "noble"
+    return env, tmp_path / "homelab_ci" / "resolute"
 
 
 def test_build_publishes_only_sources_packer_built(tmp_path: Path) -> None:
@@ -223,12 +223,12 @@ def test_build_publish_after_an_interrupted_one_falls_back_to_the_parked_version
 
 def test_packer_clean_restores_parked_versions_with_nothing_published(tmp_path: Path) -> None:
     root = tmp_path / "homelab_ci"
-    stale = root / "noble" / ".lab.old-1"
-    last_good = root / "noble" / ".hetzner.old-2"
+    stale = root / "resolute" / ".lab.old-1"
+    last_good = root / "resolute" / ".hetzner.old-2"
     for parked in (stale, last_good):
         parked.mkdir(parents=True)
         (parked / "efivars.fd").write_text(parked.name)
-    (root / "noble" / "lab").mkdir()
+    (root / "resolute" / "lab").mkdir()
     (root / ".build-abc").mkdir()
     (root / "tmp123").mkdir()
 
@@ -240,9 +240,9 @@ def test_packer_clean_restores_parked_versions_with_nothing_published(tmp_path: 
     )
 
     assert result.returncode == 0, result.stderr
-    assert sorted(path.name for path in root.iterdir()) == ["noble"]
-    assert sorted(path.name for path in (root / "noble").iterdir()) == ["hetzner", "lab"]
-    assert (root / "noble" / "hetzner" / "efivars.fd").read_text() == ".hetzner.old-2"
+    assert sorted(path.name for path in root.iterdir()) == ["resolute"]
+    assert sorted(path.name for path in (root / "resolute").iterdir()) == ["hetzner", "lab"]
+    assert (root / "resolute" / "hetzner" / "efivars.fd").read_text() == ".hetzner.old-2"
 
 
 def test_build_unreadable_manifest_fails_and_keeps_the_staged_builds(tmp_path: Path) -> None:
@@ -274,9 +274,9 @@ def test_build_publishes_lab_only_after_it_boots(tmp_path: Path, boots: bool) ->
     # build.sh runs test/launch.py relative to its working directory.
     workdir = tmp_path / "repo"
     _executable(workdir / "test" / "launch.py", f"#!/bin/sh\nexit {0 if boots else 1}\n")
-    env = _environment(tmp_path, "noble")
+    env = _environment(tmp_path, "resolute")
     env.update(PATH=f"{fake_bin}:{env['PATH']}", usage_no_publish="false")
-    published = tmp_path / "homelab_ci" / "noble" / "lab"
+    published = tmp_path / "homelab_ci" / "resolute" / "lab"
     published.mkdir(parents=True)
     (published / "packer-ubuntu-1.raw").write_text("old")
 
@@ -301,18 +301,18 @@ def test_publish_qemu_builds_and_uploads_promoted_fixture(tmp_path: Path, fixtur
         PATH=f"{fake_bin}:{env['PATH']}",
         usage_machine=fixture_machine,
         usage_promote="true",
-        usage_ubuntu="noble",
+        usage_ubuntu=FUTURE_UBUNTU,
     )
     env.pop("usage_architecture", None)
 
     result = subprocess.run(["bash", str(PUBLISH_QEMU_SH)], cwd=REPO_ROOT, env=env, text=True, capture_output=True)
 
     assert result.returncode == 0, result.stderr
-    upload = f"run packer:upload-s3 {fixture_machine} --ubuntu noble --architecture x86_64 --promote"
+    upload = f"run packer:upload-s3 {fixture_machine} --ubuntu {FUTURE_UBUNTU} --architecture x86_64 --promote"
     assert log.read_text().splitlines() == [
         f"{upload} --preflight",
         "run packer:init",
-        f"run packer:build {fixture_machine} --ubuntu noble",
+        f"run packer:build {fixture_machine} --ubuntu {FUTURE_UBUNTU}",
         upload,
     ]
 
@@ -330,7 +330,7 @@ def test_publish_qemu_stops_before_building_when_preflight_fails(tmp_path: Path)
         PATH=f"{fake_bin}:{env['PATH']}",
         usage_architecture="aarch64",
         usage_machine="lab",
-        usage_ubuntu="noble",
+        usage_ubuntu="resolute",
     )
 
     result = subprocess.run(["bash", str(PUBLISH_QEMU_SH)], cwd=REPO_ROOT, env=env, text=True, capture_output=True)
@@ -357,7 +357,7 @@ def test_publish_qemu_threads_arm_store_options(tmp_path: Path, architecture: st
         PATH=f"{fake_bin}:{env['PATH']}",
         usage_machine="lab",
         usage_promote="true",
-        usage_ubuntu="noble",
+        usage_ubuntu=FUTURE_UBUNTU,
         usage_upstream=str(upstream).lower(),
     )
     if architecture is None:
@@ -368,11 +368,11 @@ def test_publish_qemu_threads_arm_store_options(tmp_path: Path, architecture: st
     result = subprocess.run(["bash", str(PUBLISH_QEMU_SH)], cwd=REPO_ROOT, env=env, text=True, capture_output=True)
 
     assert result.returncode == 0, result.stderr
-    upload = "run packer:upload-s3 lab --ubuntu noble --architecture aarch64 --promote"
+    upload = f"run packer:upload-s3 lab --ubuntu {FUTURE_UBUNTU} --architecture aarch64 --promote"
     assert log.read_text().splitlines() == [
         f"{upload} --preflight",
         "run packer:init",
-        "run packer:build lab --ubuntu noble" + (" --upstream" if upstream else ""),
+        f"run packer:build lab --ubuntu {FUTURE_UBUNTU}" + (" --upstream" if upstream else ""),
         upload,
     ]
 
@@ -384,7 +384,7 @@ def _upload_fixture(tmp_path: Path, tar_tail: str = "") -> tuple[list[str], dict
     stream_log = tmp_path / "stream.log"
     manifest_log = tmp_path / "manifest.json"
     aws_calls = tmp_path / "aws.calls"
-    artifacts = tmp_path / "scratch" / "noble" / "lab"
+    artifacts = tmp_path / "scratch" / "resolute" / "lab"
     artifacts.mkdir(parents=True)
     (artifacts / "packer-ubuntu-1.raw").write_bytes(b"disk")
     (artifacts / "efivars.fd").write_bytes(b"efi")
@@ -425,7 +425,7 @@ def _upload_fixture(tmp_path: Path, tar_tail: str = "") -> tuple[list[str], dict
         str(UPLOAD_S3_PY),
         "lab",
         "--ubuntu",
-        "noble",
+        "resolute",
         "--artifact-dir",
         str(artifacts),
         "--build-id",
@@ -846,7 +846,7 @@ def _run_qemu_host_bake(
     *,
     promote: bool,
     resolved_ami: str = "ami-1234abcd",
-    ubuntu: str | None = "noble",
+    ubuntu: str | None = FUTURE_UBUNTU,
     ci_job_id: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
     """Run an ARM qemu-host bake against fake packer/aws/sleep binaries.
@@ -881,7 +881,7 @@ def _run_qemu_host_bake(
         'printf "%s\\n" "$*" >>"$AWS_TEST_LOG"\n'
         'case "$*" in\n'
         '*"ssm put-parameter"*) printf "7\\n" ;;\n'
-        '*"--name /homelab-ci/ami/qemu-host/arm/noble:7 "*) printf "%s\\n" "$RESOLVED_AMI" ;;\n'
+        f'*"--name /homelab-ci/ami/qemu-host/arm/{FUTURE_UBUNTU}:7 "*) printf "%s\\n" "$RESOLVED_AMI" ;;\n'
         '*"ssm get-parameter"*) printf "ami-promoted\\n" ;;\n'
         '*"ec2 describe-images"*) printf "[]\\n" ;;\n'
         "esac\n",
@@ -923,7 +923,7 @@ def test_qemu_host_arm_bake_selects_region_architecture_and_candidate_path(tmp_p
     assert "aws_region=" not in call
     assert "architecture=aarch64" in call
     assert "Candidate AMI: ami-1234abcd" in result.stdout
-    assert "/homelab-ci/ami/qemu-host/arm/noble" in result.stdout
+    assert f"/homelab-ci/ami/qemu-host/arm/{FUTURE_UBUNTU}" in result.stdout
     # Candidate bakes prune too; retention protects the promoted AMI and keeps
     # the newest builds, so unpromoted candidates cannot accumulate.
     assert "Prune: nothing to remove" in result.stdout
@@ -967,7 +967,7 @@ def test_qemu_host_promotion_waits_for_ssm_to_resolve_the_new_version(tmp_path: 
     result, _packer_log, aws_log, sleep_log = _run_qemu_host_bake(tmp_path, promote=True)
 
     assert result.returncode == 0, result.stderr
-    assert "Promoted /homelab-ci/ami/qemu-host/arm/noble -> ami-1234abcd (version 7)" in result.stdout
+    assert f"Promoted /homelab-ci/ami/qemu-host/arm/{FUTURE_UBUNTU} -> ami-1234abcd (version 7)" in result.stdout
     # The after_script keeps a finished bake by this tag, whether or not SSM
     # has published the promotion by then.
     calls = aws_log.read_text().splitlines()
@@ -1014,12 +1014,13 @@ def test_qemu_cloud_images_use_immutable_release_builds() -> None:
 def test_ubuntu_completions_use_release_catalog() -> None:
     completion = "yq -r '.releases | keys | .[]' data/ubuntu_releases.yml"
 
+    # A codename or version spelled out in a task would go stale when the
+    # catalog changes.
+    hard_coded = re.compile(r"\b(" + "|".join(map(re.escape, [*UBUNTU_RELEASES, *UBUNTU_RELEASES.values()])) + r")\b")
     for task in UBUNTU_COMPLETION_TASKS:
         content = task.read_text()
         assert completion in content
-        assert "printf 'noble\\nresolute\\n'" not in content
-
-    assert "noble | resolute)" not in QEMU_HOST_AMI_SH.read_text()
+        assert not hard_coded.search(content), task.name
 
 
 def test_fixture_tasks_have_no_codename_usage_default() -> None:

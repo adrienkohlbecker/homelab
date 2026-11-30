@@ -4,10 +4,3 @@
 machines:
   lab:
   minimal:
-ubuntu:
-  - noble
-skip:
-  "minimal:noble": >-
-    Lab Noble covers pipx installing zfs-autobackup on the older Python and
-    the backup, pull, and restore paths on OpenZFS 2.2 send/receive; Minimal
-    Resolute covers the host without a pool.

@@ -101,9 +101,10 @@ class TestRoleMeta:
             ("minimal", matrix.DEFAULT_UBUNTU),
         )
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_arm_cells_accept_a_release_suffix(self) -> None:
-        _make_role("svc", {"arm": ["lab", "lab:noble"]})
-        assert matrix.load_role_test_config("svc").arm_cells == (("lab", matrix.DEFAULT_UBUNTU), ("lab", "noble"))
+        _make_role("svc", {"arm": ["lab", "lab:future"]})
+        assert matrix.load_role_test_config("svc").arm_cells == (("lab", matrix.DEFAULT_UBUNTU), ("lab", "future"))
 
     @pytest.mark.parametrize(
         ("arm", "error"),
@@ -127,8 +128,9 @@ class TestRoleMeta:
         with pytest.raises(matrix.RoleTestConfigError, match="skips its own release"):
             matrix.load_role_test_config("svc")
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_release_must_keep_a_cell_after_skips(self) -> None:
-        _make_role("svc", {"ubuntu": ["noble"], "skip": {"lab:noble": "covered elsewhere"}})
+        _make_role("svc", {"ubuntu": ["future"], "skip": {"lab:future": "covered elsewhere"}})
         with pytest.raises(matrix.RoleTestConfigError, match="expands to no test cell"):
             matrix.load_role_test_config("svc")
 
@@ -149,14 +151,15 @@ class TestBuildRoleCells:
         cells = matrix.build_role_cells("svc")
         assert cells == [matrix.TestCell("minimal", matrix.DEFAULT_UBUNTU, "svc")]
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_multi_machine_plus_release(self) -> None:
-        _make_role("podman", {"machines": {"lab": None, "minimal": None}, "ubuntu": ["noble"]})
+        _make_role("podman", {"machines": {"lab": None, "minimal": None}, "ubuntu": ["future"]})
         cells = matrix.build_role_cells("podman")
         expected = [
             matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "podman"),
             matrix.TestCell("minimal", matrix.DEFAULT_UBUNTU, "podman"),
-            matrix.TestCell("lab", "noble", "podman"),
-            matrix.TestCell("minimal", "noble", "podman"),
+            matrix.TestCell("lab", "future", "podman"),
+            matrix.TestCell("minimal", "future", "podman"),
         ]
         assert cells == expected
 
@@ -172,17 +175,18 @@ class TestBuildTestMatrix:
         cells = matrix.build_test_matrix(["alpha", "alpha"])
         assert cells == [matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha")]
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_sorted_by_all_fields(self) -> None:
         _make_role("beta")
-        _make_role("alpha", {"ubuntu": ["noble"]})
+        _make_role("alpha", {"ubuntu": ["future"]})
         cells = matrix.build_test_matrix(["beta", "alpha"])
         assert cells == sorted(cells)
 
     def test_extra_cells_merged(self) -> None:
         _make_role("alpha")
-        extra = [matrix.TestCell("lab", "noble", "alpha")]
+        extra = [matrix.TestCell("lab", "future", "alpha")]
         cells = matrix.build_test_matrix(["alpha"], extra_cells=extra)
-        assert matrix.TestCell("lab", "noble", "alpha") in cells
+        assert matrix.TestCell("lab", "future", "alpha") in cells
         assert matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha") in cells
 
     def test_empty_roles_with_extra(self) -> None:
@@ -196,27 +200,29 @@ class TestBuildTestMatrix:
 
 
 class TestSkip:
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_config_normalizes_machine_and_release_skips(self) -> None:
-        _make_role("svc", {"skip": {"minimal": "why", "minimal:noble": "why"}})
+        _make_role("svc", {"skip": {"minimal": "why", "minimal:future": "why"}})
         assert matrix.load_role_test_config("svc").skip == {
             ("minimal", matrix.DEFAULT_UBUNTU),
-            ("minimal", "noble"),
+            ("minimal", "future"),
         }
 
     def test_config_skip_empty_when_absent(self) -> None:
         _make_role("svc")
         assert matrix.load_role_test_config("svc").skip == frozenset()
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_build_role_cells_drops_skipped_release_cell_only(self) -> None:
         _make_role(
             "svc",
-            {"machines": {"lab": None, "minimal": None}, "ubuntu": ["noble"], "skip": {"lab:noble": "flaky"}},
+            {"machines": {"lab": None, "minimal": None}, "ubuntu": ["future"], "skip": {"lab:future": "flaky"}},
         )
         cells = matrix.build_role_cells("svc")
         assert cells == [
             matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "svc"),
             matrix.TestCell("minimal", matrix.DEFAULT_UBUNTU, "svc"),
-            matrix.TestCell("minimal", "noble", "svc"),
+            matrix.TestCell("minimal", "future", "svc"),
         ]
 
     def test_bare_machine_skip_drops_only_that_machines_base_cell(self) -> None:
@@ -237,11 +243,12 @@ class TestSkip:
         with pytest.raises(matrix.RoleTestConfigError, match="the default release"):
             matrix.build_role_cells("svc")
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_build_test_matrix_drops_skipped_propagated_extra(self) -> None:
         # A consumer's release cell pushed in via CI fan-out must still drop
         # if that consumer skips it.
-        _make_role("svc", {"machines": {"lab": None}, "skip": {"lab:noble": "flaky"}})
-        extra = [matrix.TestCell("lab", "noble", "svc")]
+        _make_role("svc", {"machines": {"lab": None}, "skip": {"lab:future": "flaky"}})
+        extra = [matrix.TestCell("lab", "future", "svc")]
         cells = matrix.build_test_matrix(["svc"], extra_cells=extra)
         assert cells == [matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "svc")]
 
@@ -256,7 +263,7 @@ class TestCiSpecs:
         assert matrix.cell_to_ci_spec(matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha")) == "alpha:lab"
 
     def test_cell_to_ci_spec_non_default_ubuntu(self) -> None:
-        assert matrix.cell_to_ci_spec(matrix.TestCell("pug", "noble", "netdata")) == "netdata:pug:noble"
+        assert matrix.cell_to_ci_spec(matrix.TestCell("pug", "future", "netdata")) == "netdata:pug:future"
 
     def test_cells_to_ci_specs_sorted_deduped(self) -> None:
         cells = [
@@ -270,7 +277,7 @@ class TestCiSpecs:
         assert matrix.ci_spec_to_cell("alpha:lab") == matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha")
 
     def test_ci_spec_to_cell_three_parts(self) -> None:
-        assert matrix.ci_spec_to_cell("netdata:pug:noble") == matrix.TestCell("pug", "noble", "netdata")
+        assert matrix.ci_spec_to_cell("netdata:pug:future") == matrix.TestCell("pug", "future", "netdata")
 
     def test_ci_spec_to_cell_invalid(self) -> None:
         with pytest.raises(ValueError, match="Invalid CI spec"):
@@ -287,18 +294,20 @@ class TestCiSpecs:
 
 
 class TestDispatchMatrix:
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_bare_role_expands(self) -> None:
         _make_role(
             "alpha",
-            {"machines": {"lab": None, "minimal": None}, "ubuntu": ["noble"]},
+            {"machines": {"lab": None, "minimal": None}, "ubuntu": ["future"]},
         )
         cells = matrix.build_dispatch_matrix("alpha")
         assert matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha") in cells
         assert matrix.TestCell("minimal", matrix.DEFAULT_UBUNTU, "alpha") in cells
-        assert matrix.TestCell("lab", "noble", "alpha") in cells
+        assert matrix.TestCell("lab", "future", "alpha") in cells
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_exact_spec_no_escalation(self) -> None:
-        _make_role("alpha", {"machines": {"lab": None, "minimal": None}, "ubuntu": ["noble"]})
+        _make_role("alpha", {"machines": {"lab": None, "minimal": None}, "ubuntu": ["future"]})
         cells = matrix.build_dispatch_matrix("alpha:lab")
         assert cells == [matrix.TestCell("lab", matrix.DEFAULT_UBUNTU, "alpha")]
 

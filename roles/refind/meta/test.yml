@@ -1,6 +1,4 @@
-# The default ARM cell asserts the warm reboot chain (firmware -> rEFInd ->
-# ZBM kexec) on Resolute, whose PE-wrapped kernel ZBM has to unwrap; the Noble
-# cell keeps the plain-kernel chain covered.
+# The ARM cell asserts the warm reboot chain (firmware -> rEFInd -> ZBM kexec)
+# with the PE-wrapped kernel ZBM has to unwrap.
 arm:
   - lab
-  - lab:noble

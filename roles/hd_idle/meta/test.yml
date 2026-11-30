@@ -1,3 +1,0 @@
-# Exercise Noble's foreground drop-in alongside Resolute's native Go service.
-ubuntu:
-  - noble

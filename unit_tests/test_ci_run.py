@@ -57,7 +57,7 @@ def test_every_variable_is_read_by_the_pipeline() -> None:
 
 def test_unknown_option_is_rejected() -> None:
     with pytest.raises(TypeError, match="ubuntu"):
-        ci_run.pipeline_variables(ubuntu="noble")
+        ci_run.pipeline_variables(ubuntu="resolute")
 
 
 def test_trigger_posts_variables_as_json_body(monkeypatch) -> None:

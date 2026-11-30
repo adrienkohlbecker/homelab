@@ -20,11 +20,11 @@ def _completed(stdout: str = "", returncode: int = 0, stderr: str = "") -> subpr
 def config():
     return restore.Config(
         "root@lab",
-        "apoc/lab/rpool/ROOT/noble",
+        "apoc/lab/rpool/ROOT/resolute",
         _SNAPSHOTS[0],
         _SNAPSHOTS[-1],
-        "rpool/ROOT/noble",
-        "/mnt/zfs_restore_validation/noble",
+        "rpool/ROOT/resolute",
+        "/mnt/zfs_restore_validation/resolute",
     )
 
 

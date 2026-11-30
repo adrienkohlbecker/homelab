@@ -264,7 +264,9 @@ class TestMachineArtifactOwnership:
     ) -> None:
         out = tmp_path / "out"
         out.mkdir()
-        artifacts = [out / f"lab.noble.testrole.{suffix}.ansi" for suffix in ("output", "journal", "boot", "failure")]
+        artifacts = [
+            out / f"lab.resolute.testrole.{suffix}.ansi" for suffix in ("output", "journal", "boot", "failure")
+        ]
         for artifact in artifacts:
             artifact.write_text("stale")
 
@@ -325,7 +327,7 @@ class TestMachineArtifactOwnership:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         instance = machine_factory()
-        utils.use_compact_console("testrole", "lab:noble")
+        utils.use_compact_console("testrole", "lab:resolute")
         stdout = [
             "TASK [testrole : Earlier] ******************************************************",
             "ok: [lab]",
@@ -449,7 +451,7 @@ def test_ensure_booted_reports_early_qemu_exit(
     m = machine_factory(machine="lab", role="test")
     m.proc = cast(subprocess.Popen, SimpleNamespace(poll=lambda: 1))
 
-    with pytest.raises(RuntimeError, match=r"qemu wrapper exited with 1.*lab\.noble\.test\.boot\.ansi"):
+    with pytest.raises(RuntimeError, match=r"qemu wrapper exited with 1.*lab\.resolute\.test\.boot\.ansi"):
         m.ensure_booted()
 
 

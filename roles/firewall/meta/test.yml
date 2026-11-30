@@ -1,11 +1,4 @@
-# Lab exercises the full LAN/VIP fixture.
+# Lab exercises the full LAN/VIP fixture; Minimal covers the cloud-image base.
 machines:
   lab:
   minimal:
-ubuntu:
-  - noble
-skip:
-  "minimal:noble": >-
-    Lab Noble pairs the ruleset with netavark's iptables-nft driver (Resolute
-    uses native nftables) and the pre-1.12 aardvark-dns UDP DNS path; Minimal
-    Resolute covers the cloud-image base.

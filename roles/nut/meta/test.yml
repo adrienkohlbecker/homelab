@@ -1,5 +1,0 @@
-# The templates carry no release branch. The default Resolute cell drives
-# SHUTDOWNCMD through a root-held shutdown block lock, which its logind
-# enforces (_verify_shutdown_inhibitor); Noble's logind ignores same-uid locks.
-ubuntu:
-  - noble

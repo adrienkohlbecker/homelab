@@ -1,9 +1,6 @@
 # yaml-language-server: $schema=ubuntu_releases.schema.json
 default: resolute
 releases:
-  noble:
-    version: "24.04"
-    image_release: "20260826"
   resolute:
     version: "26.04"
     image_release: "20260823"

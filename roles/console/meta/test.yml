@@ -1,7 +1,4 @@
-# Lab covers both image generators (Dracut on Resolute, initramfs-tools on
-# Noble). Minimal boots a pre-baked initrd outside /boot, so it would add only
-# the live keymap check Lab already runs.
+# Minimal boots a pre-baked initrd outside /boot, so it would add only the live
+# keymap check Lab already runs.
 arm:
   - lab
-ubuntu:
-  - noble

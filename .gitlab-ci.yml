@@ -240,10 +240,10 @@ qemu_host_ami:
   # Cancellation can leave a half-published bundle.
   interruptible: false
   timeout: 90m
+  # One entry per data/ubuntu_releases.yml release.
   parallel:
     matrix:
       - UBUNTU:
-          - noble
           - resolute
   before_script:
     - mise run ci:bootstrap
@@ -268,10 +268,10 @@ qemu_host_ami:
   resource_group: qemu_image_lab_arm_$UBUNTU
   interruptible: false
   timeout: 90m
+  # One entry per data/ubuntu_releases.yml release.
   parallel:
     matrix:
       - UBUNTU:
-          - noble
           - resolute
   variables:
     HOME: "$CI_PROJECT_DIR/.ci/$CI_JOB_ID/home"

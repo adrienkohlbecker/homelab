@@ -7,9 +7,3 @@ machines:
 arm:
   - lab
   - minimal
-ubuntu:
-  - noble
-skip:
-  "minimal:noble": >-
-    Lab Noble covers the initramfs-tools boot image; Minimal Resolute covers
-    the GRUB reboot on a host without a ZFS root.

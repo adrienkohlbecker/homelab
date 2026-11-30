@@ -169,7 +169,7 @@ class TestPropagateReleaseCells:
     def test_basic_propagation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._stub_configs(
             monkeypatch,
-            {"apt_source": ["resolute", "noble"]},
+            {"apt_source": ["resolute", "future"]},
             {"nginx": ["lab"], "podman": ["lab"]},
         )
         result = detect.propagate_release_cells(
@@ -178,8 +178,8 @@ class TestPropagateReleaseCells:
             universe={"nginx", "podman"},
         )
         assert result == [
-            detect.TestCell("lab", "noble", "nginx"),
-            detect.TestCell("lab", "noble", "podman"),
+            detect.TestCell("lab", "future", "nginx"),
+            detect.TestCell("lab", "future", "podman"),
             detect.TestCell("lab", "resolute", "nginx"),
             detect.TestCell("lab", "resolute", "podman"),
         ]
@@ -228,7 +228,7 @@ class TestPropagateReleaseCells:
     def test_multiple_roles_multiple_releases(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._stub_configs(
             monkeypatch,
-            {"apt_source": ["resolute", "noble"], "podman": ["resolute"]},
+            {"apt_source": ["resolute", "future"], "podman": ["resolute"]},
             {"nginx": ["lab"], "redis": ["lab"]},
         )
         result = detect.propagate_release_cells(
@@ -237,8 +237,8 @@ class TestPropagateReleaseCells:
             universe={"nginx", "redis"},
         )
         assert result == [
-            detect.TestCell("lab", "noble", "nginx"),
-            detect.TestCell("lab", "noble", "redis"),
+            detect.TestCell("lab", "future", "nginx"),
+            detect.TestCell("lab", "future", "redis"),
             detect.TestCell("lab", "resolute", "nginx"),
             detect.TestCell("lab", "resolute", "redis"),
         ]
@@ -930,7 +930,7 @@ _IMPORT_TREE = {
     "podman/tasks/prune.yml": "- debug:\n",
     "podman/tasks/_setup.yml": "- debug:\n",
     "podman/tasks/_verify.yml": "- import_tasks: main.yml\n",
-    "podman/meta/test.yml": "ubuntu:\n  - noble\n",
+    "podman/meta/test.yml": "ubuntu:\n  - future\n",
     "podman/templates/podman.conf.j2": "",
     "redis/tasks/main.yml": (
         "- import_role:\n    name: podman\n    tasks_from: install\n"
@@ -1078,7 +1078,7 @@ class TestChangeMatrixFanOut:
     """End-to-end change detection over the synthetic role tree."""
 
     @pytest.fixture(autouse=True)
-    def _tree(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _tree(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, future_ubuntu: str) -> None:
         monkeypatch.chdir(tmp_path)
         _write_role_tree(tmp_path, _IMPORT_TREE)
         (tmp_path / "test" / "playbooks").mkdir(parents=True)
@@ -1102,7 +1102,7 @@ class TestChangeMatrixFanOut:
     def test_entry_point_change_runs_its_callers(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cells = self._cells(monkeypatch, ["roles/podman/tasks/image.yml"])
         assert {role for role, _ in cells} == {"podman", "redis"}
-        assert ("redis", "noble") in cells
+        assert ("redis", "future") in cells
 
     def test_imported_underscore_file_runs_its_importer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cells = self._cells(monkeypatch, ["roles/nginx/tasks/_setup_snakeoil.yml"])
@@ -1111,7 +1111,7 @@ class TestChangeMatrixFanOut:
     def test_template_change_fans_out_to_every_consumer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cells = self._cells(monkeypatch, ["roles/podman/templates/podman.conf.j2"])
         assert {role for role, _ in cells} == {"podman", "redis", "kuma"}
-        assert {("redis", "noble"), ("kuma", "noble")} <= cells
+        assert {("redis", "future"), ("kuma", "future")} <= cells
 
     def test_base_prerequisite_change_runs_every_prerequisite_cell(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cells = self._cells(monkeypatch, ["roles/hostname/tasks/configure.yml"])
@@ -1136,11 +1136,12 @@ class TestListTestableRoles:
         assert detect.list_testable_roles() == []
 
 
-# One site converge per release, named like a cell spec.
-SITE_TEST_JOBS = {
-    "_site_test:lab": detect.DEFAULT_UBUNTU,
-    **{f"_site_test:lab:{codename}": codename for codename in detect.OTHER_UBUNTUS},
-}
+def _site_test_jobs() -> dict[str, str]:
+    """One site converge per catalog release, named like a cell spec."""
+    return {
+        "_site_test:lab": detect.DEFAULT_UBUNTU,
+        **{f"_site_test:lab:{codename}": codename for codename in detect.OTHER_UBUNTUS},
+    }
 
 
 def _render_child_doc(
@@ -1225,7 +1226,7 @@ class TestGitlabChangeMatrix:
 
 class TestRenderChildPipeline:
     def test_one_job_per_spec(self) -> None:
-        doc = _render_child_doc(["nginx:lab", "podman:lab:noble"], site_test=False)
+        doc = _render_child_doc(["nginx:lab", "podman:lab:future"], site_test=False)
         assert "tags" not in doc["default"]
         assert "image" not in doc["default"]
         assert doc["stages"] == ["test1", "test2"]
@@ -1239,12 +1240,12 @@ class TestRenderChildPipeline:
         assert "HOMELAB_TEST_AWS_REGION" not in doc[".arm_cell"]["variables"]
         # No spot retry on the qemu targets.
         assert "retry" not in doc[".x86_cell"]
-        # nginx:lab takes the default release; podman:lab:noble is explicit.
+        # nginx:lab takes the default release; podman:lab:future is explicit.
         assert doc["nginx:lab"]["variables"] == {"ROLE": "nginx", "VARIANT": "lab", "UBUNTU": detect.DEFAULT_UBUNTU}
-        assert doc["podman:lab:noble"]["variables"] == {
+        assert doc["podman:lab:future"]["variables"] == {
             "ROLE": "podman",
             "VARIANT": "lab",
-            "UBUNTU": "noble",
+            "UBUNTU": "future",
         }
         assert doc["nginx:lab"]["extends"] == ".x86_cell"
         assert "_site_test:lab" not in doc
@@ -1264,9 +1265,10 @@ class TestRenderChildPipeline:
         assert doc["no_cells"]["image"] == "alpine:3.22"
         assert "tags" not in doc["default"]
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_site_test_job_added(self) -> None:
         doc = _render_child_doc(["nginx:lab"], site_test=True)
-        for job, codename in SITE_TEST_JOBS.items():
+        for job, codename in _site_test_jobs().items():
             assert doc[job]["timeout"] == "60m"
             assert doc[job]["variables"] == {"VARIANT": "lab", "UBUNTU": codename}
             assert 'site_test.py --ubuntu "$UBUNTU" --timeout 3000' in "\n".join(doc[job]["script"])
@@ -1277,17 +1279,19 @@ class TestRenderChildPipeline:
         assert "timeout --kill-after=30s 1860" in script
         assert "no_cells" not in doc
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_cells_yield_to_the_site_converge(self) -> None:
         # Cells share hosts with the critical-path site converge, so they run
         # at lower CPU priority and a higher OOM score; the site jobs do not.
         doc = _render_child_doc(["nginx:lab"], site_test=True)
         cell_script = "\n".join(doc["nginx:lab"]["script"])
         assert "nice -n 10 choom -n 500 -- mise exec --" in cell_script
-        for job in (*SITE_TEST_JOBS, "_site_check:lab"):
+        for job in (*_site_test_jobs(), "_site_check:lab"):
             script = "\n".join(doc[job]["script"])
             assert "nice" not in script
             assert "choom" not in script
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_site_test_seeded_first_in_leading_stage(self) -> None:
         # _site_test must be picked before the matrix: it lives in a dedicated
         # `site` stage declared ahead of the cell stages, so GitLab (which seeds
@@ -1296,19 +1300,19 @@ class TestRenderChildPipeline:
         # stage never gates the cells.
         doc = _render_child_doc(["nginx:lab", "podman:lab"], site_test=True)
         assert doc["stages"] == ["site", "test1", "test2"]
-        for job in (*SITE_TEST_JOBS, "_site_check:lab"):
+        for job in (*_site_test_jobs(), "_site_check:lab"):
             assert doc[job]["stage"] == "site"
         assert doc["_site_check:lab"]["variables"] == {"VARIANT": "lab", "UBUNTU": detect.DEFAULT_UBUNTU}
         assert doc[".x86_cell"]["needs"] == []
 
-    def test_keep_pools_job_rebuilds_a_non_default_lab(self) -> None:
+    def test_keep_pools_job_rebuilds_a_non_default_lab(self, future_ubuntu: str) -> None:
         doc = _render_child_doc([], site_test=False, keep_pools_test=True)
         job = doc["_keep_pools_test:lab"]
         assert doc["stages"] == ["rebuild"]
         assert job["stage"] == "rebuild"
         assert job["extends"] == ".x86_cell"
         # The cell scaffold hydrates VARIANT for UBUNTU: the old root's release.
-        assert job["variables"] == {"VARIANT": "lab", "UBUNTU": detect.OTHER_UBUNTUS[0]}
+        assert job["variables"] == {"VARIANT": "lab", "UBUNTU": future_ubuntu}
         script = "\n".join(job["script"])
         # --to defaults to the default release.
         assert 'keep_pools_test.py --from "$UBUNTU" --timeout 2400' in script
@@ -1321,11 +1325,12 @@ class TestRenderChildPipeline:
         assert doc["stages"] == ["test1"]
         assert "no_cells" in doc
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_site_test_only_stage(self) -> None:
         # site_test with no cells still seeds a single leading `site` stage.
         doc = _render_child_doc([], site_test=True)
         assert doc["stages"] == ["site"]
-        for job in (*SITE_TEST_JOBS, "_site_check:lab"):
+        for job in (*_site_test_jobs(), "_site_check:lab"):
             assert doc[job]["stage"] == "site"
         assert "no_cells" not in doc
 
@@ -1351,7 +1356,7 @@ class TestRenderChildPipeline:
 
     def test_arm_metadata_preserves_change_selection_and_gates(self) -> None:
         doc = _render_child_doc(
-            ["apt:lab:noble", "boot:minimal", "fan2go:lab", "nginx:lab"],
+            ["apt:lab:future", "boot:minimal", "fan2go:lab", "nginx:lab"],
             site_test=False,
         )
 
@@ -1377,16 +1382,17 @@ class TestRenderChildPipeline:
             doc[".arm_cell"]["before_script"]
         )
 
+    @pytest.mark.usefixtures("future_ubuntu")
     def test_arm_release_entry_adds_that_releases_cell(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
         meta_dir = tmp_path / "roles" / "release_probe" / "meta"
         meta_dir.mkdir(parents=True)
-        (meta_dir / "test.yml").write_text("arm:\n  - lab\n  - lab:noble\n")
+        (meta_dir / "test.yml").write_text("arm:\n  - lab\n  - lab:future\n")
 
         doc = _render_child_doc(["release_probe:lab"], site_test=False)
 
         assert doc["release_probe:lab:arm"]["variables"]["UBUNTU"] == detect.DEFAULT_UBUNTU
-        assert doc["release_probe:lab:noble:arm"]["variables"]["UBUNTU"] == "noble"
+        assert doc["release_probe:lab:future:arm"]["variables"]["UBUNTU"] == "future"
 
     def test_full_universe_keeps_all_x86_and_arm_cells(self) -> None:
         specs = detect._full_universe_specs()
@@ -1464,7 +1470,7 @@ class TestRenderChildPipeline:
         assert "image" not in doc[".x86_cell"]
         assert doc[".x86_cell"]["id_tokens"] == {"GITLAB_OIDC_TOKEN": {"aud": "sts.amazonaws.com"}}
         assert "retry" not in doc[".x86_cell"]
-        for job in (*SITE_TEST_JOBS, "_site_check:lab"):
+        for job in (*_site_test_jobs(), "_site_check:lab"):
             assert doc[job]["extends"] == ".x86_cell"
             assert "tags" not in doc[job]
 
@@ -1482,7 +1488,7 @@ class TestRenderChildPipeline:
         assert "HOMELAB_CI_S3_ENDPOINT" not in joined
         assert 'if [ "$VARIANT" != "minimal" ]; then mise run ci:hydrate-qemu-images' in joined
         assert '"$VARIANT" --ubuntu "$UBUNTU"; fi' in joined
-        for job in ("nginx:lab", *SITE_TEST_JOBS):
+        for job in ("nginx:lab", *_site_test_jobs()):
             assert "--upstream-mirrors" not in "\n".join(doc[job]["script"])
 
 

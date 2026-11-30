@@ -8,10 +8,15 @@ from types import ModuleType
 from typing import Any
 
 import machine
+import matrix
 import pytest
 import utils
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# A hypothetical release the future_ubuntu fixture adds to the catalog.
+# Exported so parametrize lists, built at collection time, can name it.
+FUTURE_UBUNTU = "future"
 
 
 def load_repo_module(relative_path: str, *, name: str | None = None) -> ModuleType:
@@ -29,6 +34,24 @@ def load_repo_module(relative_path: str, *, name: str | None = None) -> ModuleTy
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def future_ubuntu(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Add FUTURE_UBUNTU to the release catalog as a non-default release.
+
+    The catalog may hold only the default release, yet release cells, skip
+    and arm specs, and the keep-pools rebuild all need a second valid
+    codename. Every importer shares the one UBUNTU_RELEASES dict, so adding
+    the key reaches them all; OTHER_UBUNTUS is a tuple each importer binds,
+    so every loaded module that bound it is patched.
+    """
+    monkeypatch.setitem(matrix.UBUNTU_RELEASES, FUTURE_UBUNTU, "26.10")
+    others = matrix.OTHER_UBUNTUS
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("OTHER_UBUNTUS") is others:
+            monkeypatch.setattr(module, "OTHER_UBUNTUS", (*others, FUTURE_UBUNTU))
+    return FUTURE_UBUNTU
 
 
 @pytest.fixture
@@ -59,7 +82,7 @@ def machine_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator
             machine="lab",
             role="testrole",
             keep_vm=False,
-            ubuntu_name="noble",
+            ubuntu_name="resolute",
             machine_timeout=300,
         )
         kwargs.update(overrides)

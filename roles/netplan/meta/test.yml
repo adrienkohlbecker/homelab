@@ -1,10 +1,4 @@
+# Minimal covers removal of a stock cloud image's netplan origin.
 machines:
   lab:
   minimal:
-ubuntu:
-  - noble
-skip:
-  "minimal:noble": >-
-    Lab Noble covers Netplan 1.1 transaction rollback and DNS recovery after
-    SSH returns; Minimal covers removal of a stock cloud image's netplan origin
-    on Resolute.

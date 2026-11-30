@@ -1,3 +1,0 @@
-# Noble: Podman 4 and crun 1.14 apply its --uidmap override.
-ubuntu:
-  - noble

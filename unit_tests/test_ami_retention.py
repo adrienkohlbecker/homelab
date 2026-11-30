@@ -49,10 +49,10 @@ def test_retention_is_independent_per_category() -> None:
 def test_category_falls_back_to_timestamp_free_ami_name() -> None:
     untagged = {
         "ImageId": "ami-1",
-        "Name": "homelab-ci-qemu-host-noble-1780000000",
+        "Name": "homelab-ci-qemu-host-resolute-1780000000",
     }
 
-    assert ami_retention.ami_category(untagged) == "homelab-ci-qemu-host-noble"
+    assert ami_retention.ami_category(untagged) == "homelab-ci-qemu-host-resolute"
 
 
 def test_snapshot_ids_ignores_non_ebs_mappings() -> None:

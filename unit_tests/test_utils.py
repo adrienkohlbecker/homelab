@@ -222,7 +222,7 @@ class TestCompactConsole:
     """testrole.py's default output: tagged status lines on the terminal only."""
 
     def test_only_status_lines_reach_the_terminal(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         log = tmp_path / "out.ansi"
 
         with utils.tee_output(log):
@@ -231,7 +231,7 @@ class TestCompactConsole:
         utils._drain_stdout()
 
         terminal = capsys.readouterr().out
-        assert "nginx lab:noble" in terminal
+        assert "nginx lab:resolute" in terminal
         assert "▶ converge" in terminal
         assert "TASK [nginx" not in terminal
         assert "$ echo" not in terminal
@@ -240,7 +240,7 @@ class TestCompactConsole:
     def test_a_failure_without_a_task_shows_the_transcript_tail(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         log = tmp_path / "out.ansi"
         failure_file = tmp_path / "failure.ansi"
 
@@ -256,7 +256,7 @@ class TestCompactConsole:
         assert "ERROR! the playbook could not be found" in failure_file.read_text()
 
     def test_a_running_phase_is_plain_and_a_completed_one_green(self, capsys: pytest.CaptureFixture[str]) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
 
         with utils.phase("converge"):
             pass
@@ -270,7 +270,7 @@ class TestCompactConsole:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         monkeypatch.setattr(utils, "PHASE_HEARTBEAT_SECONDS", 0.01)
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         beat = threading.Event()
         write_line = utils._write_line
 
@@ -296,7 +296,7 @@ class TestCompactConsole:
     def test_on_a_terminal_the_result_overwrites_the_header(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         monkeypatch.setattr(utils, "_REWRITABLE", True)
         log = tmp_path / "out.ansi"
 
@@ -314,7 +314,7 @@ class TestCompactConsole:
     def test_a_line_in_between_keeps_the_header(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         monkeypatch.setattr(utils, "_REWRITABLE", True)
 
         with utils.phase("converge"):
@@ -327,7 +327,7 @@ class TestCompactConsole:
         assert utils._REWRITE_PREVIOUS_LINE not in terminal
 
     def test_a_pipe_gets_appended_lines(self, capsys: pytest.CaptureFixture[str]) -> None:
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
 
         with pytest.raises(RuntimeError), utils.phase("converge"):
             raise RuntimeError("boom")
@@ -342,7 +342,7 @@ class TestCompactConsole:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         monkeypatch.setattr(utils, "PHASE_HEARTBEAT_SECONDS", 0.01)
-        utils.use_compact_console("nginx", "lab:noble")
+        utils.use_compact_console("nginx", "lab:resolute")
         monkeypatch.setattr(utils, "_REWRITABLE", True)
 
         with utils.phase("converge"):

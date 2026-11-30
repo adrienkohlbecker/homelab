@@ -3,5 +3,3 @@
 machines:
   lab:
   minimal:
-ubuntu:
-  - noble

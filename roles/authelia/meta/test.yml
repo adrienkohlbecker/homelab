@@ -1,3 +1,0 @@
-# Noble: Podman 4 mounts its secrets (--secret type=mount).
-ubuntu:
-  - noble

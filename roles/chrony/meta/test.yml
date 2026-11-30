@@ -1,5 +1,0 @@
-# The default Resolute cell covers chrony 4.8, whose packaged NTS pools in
-# sources.d the source-set check must keep out; Noble covers a fresh chrony 4.5
-# install.
-ubuntu:
-  - noble

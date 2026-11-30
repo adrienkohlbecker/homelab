@@ -5,7 +5,7 @@ from string import Template
 
 import pytest
 import yaml
-from conftest import load_repo_module
+from conftest import FUTURE_UBUNTU, load_repo_module
 
 ROOT = Path(__file__).parents[1]
 PIPELINE = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text())
@@ -36,7 +36,7 @@ def test_api_pipelines_run_regular_jobs() -> None:
 def test_lab_qemu_image_is_published_for_supported_releases() -> None:
     job = PIPELINE["qemu_image:lab:x86"]
 
-    assert job["parallel"]["matrix"] == [{"UBUNTU": ["noble", "resolute"]}]
+    assert job["parallel"]["matrix"] == [{"UBUNTU": list(UBUNTU_RELEASES)}]
     # lab's persistent shell runner must not keep the bake role's token.
     assert job["after_script"] == ['rm -f "$CI_PROJECT_DIR/.aws_web_identity_token"']
     assert job["resource_group"] == "qemu_image_lab_x86_$UBUNTU"
@@ -86,7 +86,7 @@ def test_qemu_host_ami_cleanup_runs_after_a_script_timeout() -> None:
     assert (ROOT / "mise-tasks/packer/qemu-host-ami-cleanup.sh").is_file()
 
 
-@pytest.mark.parametrize("next_ubuntu", [None, "noble"])
+@pytest.mark.parametrize("next_ubuntu", [None, FUTURE_UBUNTU])
 def test_ci_image_builds_and_publishes_the_selected_release(tmp_path: Path, next_ubuntu: str | None) -> None:
     docker = tmp_path / "docker"
     docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$DOCKER_LOG"\n')
@@ -131,7 +131,7 @@ def test_arm_qemu_images_use_frankfurt_builder_jobs() -> None:
         {"if": '$CI_COMMIT_REF_PROTECTED == "true"', "when": "manual", "allow_failure": True}
     ]
     assert job["tags"] == ["aws-shell-qemu-arm"]
-    assert job["parallel"]["matrix"] == [{"UBUNTU": ["noble", "resolute"]}]
+    assert job["parallel"]["matrix"] == [{"UBUNTU": list(UBUNTU_RELEASES)}]
     for variable in (
         "HOME",
         "XDG_CONFIG_HOME",

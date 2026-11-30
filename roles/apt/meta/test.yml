@@ -1,5 +1,3 @@
 base_prerequisites: false
 arm:
   - lab
-ubuntu:
-  - noble

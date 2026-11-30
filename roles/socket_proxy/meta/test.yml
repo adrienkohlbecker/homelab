@@ -1,4 +1,0 @@
-# Noble: Podman 4 serves the Docker-compatible API, and its package still
-# enables podman.socket itself.
-ubuntu:
-  - noble
