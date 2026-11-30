@@ -327,6 +327,15 @@
   tags:
     - refind
 
+# Multi-disk hosts assemble their ESP partitions into the /dev/md/efi RAID1
+# mirror at provisioning, as the boot role's efi_entries.py also detects.
+- name: Detect an md-mirrored ESP
+  stat:
+    path: /dev/md/efi
+  register: refind_esp_mirrored
+  tags:
+    - refind
+
 - name: Read ZBM cmdline for refind entries
   slurp:
     src: /boot/efi/EFI/ZBM/cmdline
@@ -357,6 +366,18 @@
     - /boot/efi/EFI/BOOT/refind.conf
   become: true
   register: refind_conf
+  tags:
+    - refind
+
+# With use_nvram true rEFInd neither reads nor writes its vars/ files, so they
+# only hold a stale record. Removing them through the md mount changes every
+# mirror member alike.
+- name: Remove rEFInd's on-disk variables from the mirrored ESP
+  when: refind_esp_mirrored.stat.exists
+  file:
+    path: /boot/efi/EFI/refind/vars
+    state: absent
+  become: true
   tags:
     - refind
 

@@ -16,13 +16,18 @@
     that: "'Not installing rEFInd to the ESP' in _output"
     fail_msg: "{{ _output }}"
 
+- name: _verify | Detect an md-mirrored ESP
+  stat:
+    path: /dev/md/efi
+  register: _refind_esp_mirrored
+
 # One end-to-end check of the boot chain this role installs. rEFInd records
-# the entry it booted as PreviousBoot, and only writes when that changes.
-# refind.conf sets `use_nvram false`, so the record lands in
-# EFI/refind/vars/ on the ESP, but rEFInd reads the NVRAM copy while that
-# directory is missing. Forgetting both copies and rebooting proves the
-# firmware started the installed rEFInd, which read the rendered config, picked
-# the ZBM entry by default, and ZBM kexec'd back into the host.
+# the entry it booted as PreviousBoot, and only writes when that changes. It
+# keeps the record in NVRAM on an md-mirrored ESP and in EFI/refind/vars/ on a
+# single ESP partition, where it reads the NVRAM copy while that directory is
+# missing. Forgetting both copies and rebooting proves the firmware started the
+# installed rEFInd, which read the rendered config, picked the ZBM entry by
+# default, and ZBM kexec'd back into the host.
 - name: _verify | Forget the entry rEFInd booted last
   shell: |
     set -euo pipefail
@@ -42,24 +47,16 @@
     name: reboot
     tasks_from: reboot
 
-# rEFInd writes through the firmware to the one ESP partition it booted from,
-# underneath an md mirror, so read every ESP partition directly.
+# efivarfs prefixes the variable with its 4 attribute bytes, and Noble's tail
+# fails to seek past them in an efivarfs file, so strip them from a pipe.
 - name: _verify | Read the entry rEFInd booted
   shell: |
     set -euo pipefail
-    mnt=$(mktemp -d)
-    lsblk -nrpo PATH,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}' |
-      while read -r part; do
-        loop=$(losetup --find --read-only --show "$part")
-        mount -t vfat -o ro "$loop" "$mnt"
-        if [ -f "$mnt/EFI/refind/vars/PreviousBoot" ]; then
-          iconv -f UTF-16LE -t UTF-8 "$mnt/EFI/refind/vars/PreviousBoot" | tr -d '\0'
-          echo
-        fi
-        umount "$mnt"
-        losetup --detach "$loop"
-      done
-    rmdir "$mnt"
+    if [ -e /dev/md/efi ]; then
+      cat /sys/firmware/efi/efivars/PreviousBoot-36d08fa7-cf0b-42f5-8f14-68df73ed3740 | tail -c +5
+    else
+      cat /boot/efi/EFI/refind/vars/PreviousBoot
+    fi | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'
   args:
     executable: /bin/bash
   register: _refind_previous_boot
@@ -70,3 +67,59 @@
   assert:
     that: "'Ubuntu (ZBM)' in _refind_previous_boot.stdout"
     fail_msg: "rEFInd recorded {{ _refind_previous_boot.stdout_lines }} instead of the Ubuntu (ZBM) entry"
+
+# Firmware writes through the one mirror member it booted from, underneath md,
+# so the boot must leave the members identical. Read each one directly for the
+# vars/ directory converge removed through md, then let md compare them all.
+- name: _verify | The boot left the ESP mirror in sync
+  when: _refind_esp_mirrored.stat.exists
+  vars:
+    _md: "/sys/block/{{ _refind_esp_mirrored.stat.lnk_source | basename }}/md"
+  block:
+    - name: _verify | List mirror members that hold rEFInd variables
+      shell: |
+        set -euo pipefail
+        mnt=$(mktemp -d)
+        lsblk -nrpo PATH,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}' |
+          while read -r part; do
+            loop=$(losetup --find --read-only --show "$part")
+            mount -t vfat -o ro "$loop" "$mnt"
+            if [ -e "$mnt/EFI/refind/vars" ]; then
+              echo "$part"
+            fi
+            umount "$mnt"
+            losetup --detach "$loop"
+          done
+        rmdir "$mnt"
+      args:
+        executable: /bin/bash
+      register: _refind_members_with_vars
+      changed_when: false
+      failed_when: >-
+        _refind_members_with_vars.rc != 0
+        or _refind_members_with_vars.stdout_lines | length > 0
+      become: true
+
+    - name: _verify | Start an md consistency check of the ESP
+      shell: |
+        set -euo pipefail
+        sync
+        echo check > {{ _md }}/sync_action
+      args:
+        executable: /bin/bash
+      changed_when: true
+      become: true
+
+    - name: _verify | Wait for the ESP check to finish
+      command: cat {{ _md }}/sync_action
+      register: _refind_esp_sync_action
+      until: _refind_esp_sync_action.stdout == 'idle'
+      retries: 60
+      delay: 5
+      changed_when: false
+
+    - name: _verify | Read the ESP mismatch count
+      command: cat {{ _md }}/mismatch_cnt
+      register: _refind_esp_mismatch
+      changed_when: false
+      failed_when: _refind_esp_mismatch.stdout != '0'

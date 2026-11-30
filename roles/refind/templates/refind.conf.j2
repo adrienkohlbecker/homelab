@@ -46,7 +46,11 @@ timeout {{ refind_timeout }}
 # variables.
 # Default is true
 #
-use_nvram false
+{# Firmware writes the vars/ files through the one ESP member it booted from,
+   so on an md-mirrored ESP every boot would desync the mirror underneath md.
+   There rEFInd keeps its variables in NVRAM; single-partition ESPs keep them
+   on disk. #}
+use_nvram {{ 'true' if refind_esp_mirrored.stat.exists else 'false' }}
 
 # Screen saver timeout; the screen blanks after the specified number of
 # seconds with no keyboard input. The screen returns after most keypresses
