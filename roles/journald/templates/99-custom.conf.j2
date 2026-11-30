@@ -4,5 +4,11 @@ Storage={{ journald_storage }}
    compresses it; otherwise (tmpfs for Storage=volatile, ext4 for non-ZFS
    hosts) journald's per-object XZ is the only compression in the stack. #}
 Compress={{ (journald_storage == 'persistent' and zfs_root) | ternary('no', 'yes') }}
+{# journald rotates a file once its data hash table is 75% full, so a host
+   whose healthcheck units and audit records log many unique values (Lab)
+   archives several files a day. The default cap of 100 archived files then
+   ends retention after a few weeks, long before SystemMaxUse; lift it so the
+   size cap governs. #}
+SystemMaxFiles=1000
 # The enabled audit socket passes the kernel netlink fd to journald.
 Audit=yes

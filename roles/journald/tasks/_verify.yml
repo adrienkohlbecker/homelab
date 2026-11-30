@@ -89,3 +89,26 @@
     fail_msg: >-
       zfs_root={{ zfs_root }} but the journal header reads:
       {{ journald_verify_header.stdout_lines | select('search', 'flags') | list }}
+
+# Each rotation vacuums, and journald's default SystemMaxFiles would cut the
+# archive back to 100 files whatever its size.
+- name: _verify | Archive more journal files than the default file cap
+  shell: |
+    set -euo pipefail
+    for _ in $(seq 101); do
+      journalctl --rotate
+    done
+    find "/var/log/journal/$(cat /etc/machine-id)" -name "*@*.journal" | wc -l
+  args:
+    executable: /bin/bash
+  register: journald_verify_archived
+  changed_when: false
+  become: true
+
+- name: _verify | Journald keeps archived files past the default cap
+  assert:
+    that:
+      - journald_verify_archived.stdout | int > 100
+    fail_msg: >-
+      Only {{ journald_verify_archived.stdout }} archived journal files remain
+      after 101 rotations; SystemMaxFiles did not lift the default cap of 100.
