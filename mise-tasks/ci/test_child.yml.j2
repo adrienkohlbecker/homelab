@@ -125,15 +125,15 @@ stages:
 {% endif %}
 {% if keep_pools_test %}
 
-# A live-ISO rebuild with KEEP_POOLS=1: a Lab fixture of another release
-# rebuilt as the default release from a Minimal stand-in, then switched to and
+# A live-ISO rebuild with KEEP_POOLS=1: a Lab fixture of the oldest release
+# rebuilt as the newest from a Minimal stand-in, then switched to and
 # rolled back.
 "_keep_pools_test:lab":
   extends: .x86_cell
   stage: rebuild
   variables:
     VARIANT: lab
-    UBUNTU: {{ other_ubuntus | first }}
+    UBUNTU: {{ keep_pools_from }}
   timeout: 45m
   script:
     # timeout backstops the harness's own deadline; 60s permits VM teardown.

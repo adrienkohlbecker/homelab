@@ -42,6 +42,7 @@ from matrix import (
     ci_spec_to_cell,
     list_testable_roles,
     load_role_test_config,
+    migration_releases,
 )
 
 # Changes that cannot be attributed to individual roles test the full universe.
@@ -687,8 +688,9 @@ def render_child_pipeline(
             cell_groups.append({"stage": "test2", "cells": cells[mid:]})
     else:
         cell_groups = []
-    # The rebuild needs a release besides the default to rebuild from.
-    keep_pools_test = keep_pools_test and bool(OTHER_UBUNTUS)
+    # The rebuild needs two releases: it rebuilds the oldest as the newest.
+    migration = migration_releases()
+    keep_pools_test = keep_pools_test and migration is not None
     # Stage order gives the critical-path site job the lowest build id; needs:[]
     # keeps every stage parallel. Empty pipelines still need one stage.
     cell_stages = [g["stage"] for g in cell_groups]
@@ -713,7 +715,7 @@ def render_child_pipeline(
         cell_role_arn=CELL_ROLE_ARN,
         arm_runner_tag=ARM_RUNNER_TAG,
         default_ubuntu=DEFAULT_UBUNTU,
-        other_ubuntus=OTHER_UBUNTUS,
+        keep_pools_from=migration[0] if migration else None,
     )
 
 

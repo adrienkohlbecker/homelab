@@ -18,7 +18,7 @@ import argparse
 import sys
 
 from machine import Machine, imagedir_for_host, sweep_stale_workdirs
-from matrix import DEFAULT_UBUNTU, OTHER_UBUNTUS, UBUNTU_RELEASES
+from matrix import UBUNTU_RELEASES, migration_releases
 from utils import phase, positive_seconds
 
 ROLE = "_keep_pools"
@@ -29,19 +29,20 @@ def parse_args() -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    from_release, to_release = migration_releases() or (None, None)
     parser.add_argument(
         "--from",
         dest="from_release",
-        default=next(iter(OTHER_UBUNTUS), None),
+        default=from_release,
         choices=sorted(UBUNTU_RELEASES),
-        help="Release of the Lab fixture's root (default: %(default)s)",
+        help="Release of the Lab fixture's root (default: the oldest, %(default)s)",
     )
     parser.add_argument(
         "--to",
         dest="to_release",
-        default=DEFAULT_UBUNTU,
+        default=to_release,
         choices=sorted(UBUNTU_RELEASES),
-        help="Release installed beside it, and the live environment's (default: %(default)s)",
+        help="Release installed beside it, and the live environment's (default: the newest, %(default)s)",
     )
     parser.add_argument(
         "--timeout",
@@ -51,8 +52,8 @@ def parse_args() -> argparse.Namespace:
         help="Overall timeout (default: %(default)s)",
     )
     args = parser.parse_args()
-    if args.from_release is None:
-        parser.error("the release catalog has no release besides the default to rebuild from")
+    if args.from_release is None or args.to_release is None:
+        parser.error("the release catalog holds one release; pass --from and --to")
     if args.from_release == args.to_release:
         parser.error("--from and --to must name different releases")
     return args

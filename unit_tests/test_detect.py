@@ -13,6 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
+import matrix
 import pytest
 from conftest import load_repo_module
 
@@ -1305,21 +1306,25 @@ class TestRenderChildPipeline:
         assert doc["_site_check:lab"]["variables"] == {"VARIANT": "lab", "UBUNTU": detect.DEFAULT_UBUNTU}
         assert doc[".x86_cell"]["needs"] == []
 
-    def test_keep_pools_job_rebuilds_a_non_default_lab(self, future_ubuntu: str) -> None:
+    @pytest.mark.usefixtures("future_ubuntu")
+    def test_keep_pools_job_rebuilds_the_oldest_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Versions, not the default or catalog order, set the direction.
+        monkeypatch.setitem(matrix.UBUNTU_RELEASES, "ancient", "1.04")
         doc = _render_child_doc([], site_test=False, keep_pools_test=True)
         job = doc["_keep_pools_test:lab"]
         assert doc["stages"] == ["rebuild"]
         assert job["stage"] == "rebuild"
         assert job["extends"] == ".x86_cell"
         # The cell scaffold hydrates VARIANT for UBUNTU: the old root's release.
-        assert job["variables"] == {"VARIANT": "lab", "UBUNTU": future_ubuntu}
+        assert job["variables"] == {"VARIANT": "lab", "UBUNTU": "ancient"}
         script = "\n".join(job["script"])
-        # --to defaults to the default release.
+        # --to defaults to the newest release.
         assert 'keep_pools_test.py --from "$UBUNTU" --timeout 2400' in script
         assert "no_cells" not in doc
 
     def test_single_release_catalog_has_no_keep_pools_job(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(detect, "OTHER_UBUNTUS", ())
+        default = matrix.DEFAULT_UBUNTU
+        monkeypatch.setattr(matrix, "UBUNTU_RELEASES", {default: matrix.UBUNTU_RELEASES[default]})
         doc = _render_child_doc([], site_test=False, keep_pools_test=True)
         assert "_keep_pools_test:lab" not in doc
         assert doc["stages"] == ["test1"]

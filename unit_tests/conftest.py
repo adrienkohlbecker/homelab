@@ -46,7 +46,7 @@ def future_ubuntu(monkeypatch: pytest.MonkeyPatch) -> str:
     the key reaches them all; OTHER_UBUNTUS is a tuple each importer binds,
     so every loaded module that bound it is patched.
     """
-    monkeypatch.setitem(matrix.UBUNTU_RELEASES, FUTURE_UBUNTU, "26.10")
+    monkeypatch.setitem(matrix.UBUNTU_RELEASES, FUTURE_UBUNTU, "99.04")
     others = matrix.OTHER_UBUNTUS
     for module in list(sys.modules.values()):
         if getattr(module, "__dict__", {}).get("OTHER_UBUNTUS") is others:

@@ -25,6 +25,24 @@ UBUNTU_RELEASES: dict[str, str] = {
 }
 DEFAULT_UBUNTU: str = _UBUNTU_CATALOG["default"]
 OTHER_UBUNTUS: tuple[str, ...] = tuple(codename for codename in UBUNTU_RELEASES if codename != DEFAULT_UBUNTU)
+
+
+def migration_releases() -> tuple[str, str] | None:
+    """The (from, to) releases a keep-pools rebuild rehearses.
+
+    Hosts migrate from the oldest catalog release to the newest, whichever one
+    is the default, so a new release can be rehearsed before it becomes the
+    default. None while the catalog holds a single release.
+    """
+
+    def version(codename: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in UBUNTU_RELEASES[codename].split("."))
+
+    oldest = min(UBUNTU_RELEASES, key=version)
+    newest = max(UBUNTU_RELEASES, key=version)
+    return None if oldest == newest else (oldest, newest)
+
+
 # The qemu fixtures machine.py can boot.
 MACHINES = ("minimal", "lab")
 DEFAULT_MACHINES = ("lab",)
