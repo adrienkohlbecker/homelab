@@ -53,7 +53,7 @@ def test_snapshot_retention_matches_the_prune(monkeypatch, capsys) -> None:
         {"id": 7, "created": "2026-10-16", "labels": {"os": "ubuntu-zfs", "ubuntu": "stoat"}},
         {"id": 6, "created": "2026-10-15", "labels": {"os": "ubuntu-zfs", "ubuntu": "resolute"}},
         {"id": 4, "created": "2026-10-11", "labels": {"os": "ubuntu-zfs", "ubuntu": "resolute"}},
-        {"id": 2, "created": "2026-10-09", "labels": {"os": "ubuntu-zfs", "ubuntu": "noble"}},
+        {"id": 2, "created": "2026-10-09", "labels": {"os": "ubuntu-zfs", "ubuntu": "retired"}},
     ]
     servers = [{"name": "fox", "status": "running", "server_type": {"name": "cpx22"}, "image": {"id": 4}}]
     for name in ("anomalies", "deletes", "expected"):

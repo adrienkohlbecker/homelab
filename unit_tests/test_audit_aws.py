@@ -121,11 +121,11 @@ def test_retry_budget_counts_total_attempts():
 
 def test_supported_qemu_images_are_region_and_architecture_specific():
     x86_tags = {
-        "Name": "homelab-ci-qemu-host-x86-noble",
+        "Name": "homelab-ci-qemu-host-x86-retired",
         "architecture": "x86_64",
         "machine": "qemu_host",
         "role": "ci-ami",
-        "ubuntu": "noble",
+        "ubuntu": "retired",
     }
     x86 = image("ami-x86", tags=x86_tags, snapshot_id="snap-x86")
     unlabelled_x86 = image(
@@ -136,11 +136,11 @@ def test_supported_qemu_images_are_region_and_architecture_specific():
     arm = image(
         "ami-arm",
         tags={
-            "Name": "homelab-ci-qemu-host-arm-noble",
+            "Name": "homelab-ci-qemu-host-arm-retired",
             "architecture": "aarch64",
             "machine": "qemu_host",
             "role": "ci-ami",
-            "ubuntu": "noble",
+            "ubuntu": "retired",
         },
         snapshot_id="snap-arm",
         architecture="arm64",
@@ -246,11 +246,11 @@ def test_amis_of_other_releases_are_flagged_for_cleanup(monkeypatch):
     monkeypatch.setattr(audit_aws, "promoted_qemu_host_amis", lambda: {"ami-host"})
 
     audit_aws.audit_ami_inventory(
-        "eu-central-1", [qemu_host("ami-host", "resolute"), qemu_host("ami-old", "noble")], []
+        "eu-central-1", [qemu_host("ami-host", "resolute"), qemu_host("ami-old", "retired")], []
     )
 
     assert audit_aws.anomalies == [
-        "[eu-central-1] AMI ami-old (homelab-ci-qemu-host-x86-noble, 2026-07-10) -- not the CI host release resolute"
+        "[eu-central-1] AMI ami-old (homelab-ci-qemu-host-x86-retired, 2026-07-10) -- not the CI host release resolute"
     ]
     assert audit_aws.deletes == ["mise run packer:deregister-ami -- ami-old eu-central-1"]
     assert audit_aws.expected == ["[eu-central-1] 1 retained AMIs + 1 backing snapshots"]

@@ -1249,8 +1249,8 @@ def test_hcloud_prune_sweeps_a_superseded_release(tmp_path: Path) -> None:
         {"id": 5, "labels": {"os": "ubuntu-zfs", "ubuntu": "resolute"}},
         {"id": 4, "labels": {"os": "ubuntu-zfs", "ubuntu": "resolute"}},
         {"id": 3, "labels": {"os": "ubuntu-zfs", "ubuntu": "resolute"}},
-        {"id": 2, "labels": {"os": "ubuntu-zfs", "ubuntu": "noble"}},
-        {"id": 1, "labels": {"os": "ubuntu-zfs", "ubuntu": "noble"}},
+        {"id": 2, "labels": {"os": "ubuntu-zfs", "ubuntu": "retired"}},
+        {"id": 1, "labels": {"os": "ubuntu-zfs", "ubuntu": "retired"}},
     ]
     servers = [{"name": "fox", "status": "running", "image": {"id": 4}}]
     _executable(
