@@ -306,7 +306,8 @@ fox_image:
   interruptible: false
   timeout: 90m
   # The release fox runs. Override it to bake the next release's snapshot
-  # ahead of a rebuild; both steps label and prune by it.
+  # ahead of a rebuild; both steps label and prune by it. terraform/hetzner.tf
+  # selects fox's snapshot by the committed value.
   variables:
     FOX_UBUNTU: resolute
   script:

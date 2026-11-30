@@ -1,8 +1,10 @@
 import os
+import re
 import subprocess
 from pathlib import Path
 from string import Template
 
+import hcl2
 import pytest
 import yaml
 from conftest import FUTURE_UBUNTU, load_repo_module
@@ -121,6 +123,25 @@ def test_ci_image_builds_and_publishes_the_selected_release(tmp_path: Path, next
 
 def test_fox_image_release_is_in_the_catalog() -> None:
     assert PIPELINE["fox_image"]["variables"]["FOX_UBUNTU"] in UBUNTU_RELEASES
+
+
+def test_fox_server_selects_the_release_the_fox_image_job_bakes() -> None:
+    """Terraform's fox snapshot selector reads FOX_UBUNTU from this pipeline,
+    so a renamed job or variable fails here rather than in a plan."""
+    with (ROOT / "terraform" / "hetzner.tf").open() as tf:
+        terraform = hcl2.load(tf, serialization_options=hcl2.SerializationOptions(strip_string_quotes=True))
+    fox_release = next(block["fox_release"] for block in terraform["locals"] if "fox_release" in block)
+    path = re.fullmatch(
+        r'\$\{yamldecode\(file\("\$\{path\.module\}/\.\./\.gitlab-ci\.yml"\)\)\.([\w.]+)\}', fox_release
+    )
+    assert path is not None, fox_release
+    selected = PIPELINE
+    for key in path.group(1).split("."):
+        selected = selected[key]
+    assert selected == PIPELINE["fox_image"]["variables"]["FOX_UBUNTU"]
+
+    image = next(block["hcloud_image"]["fox"] for block in terraform["data"] if "hcloud_image" in block)
+    assert image["with_selector"] == "os=ubuntu-zfs,ubuntu=${local.fox_release}"
 
 
 def test_arm_qemu_images_use_frankfurt_builder_jobs() -> None:

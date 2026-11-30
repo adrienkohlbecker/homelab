@@ -13,6 +13,8 @@ provider "hcloud" {}
 locals {
   hetzner_location     = "nbg1"
   hetzner_network_zone = "eu-central"
+  # The release fox runs, which the fox_image job also bakes and prunes by.
+  fox_release = yamldecode(file("${path.module}/../.gitlab-ci.yml")).fox_image.variables.FOX_UBUNTU
 }
 
 # The operator's laptop SSH key, registered in the project so the instance's
@@ -156,7 +158,7 @@ resource "hcloud_network_subnet" "hetzner" {
 # snapshot does NOT auto-recreate the running fox (recreate wipes the disk +
 # headscale state); it only takes effect on a deliberate taint/replace.
 data "hcloud_image" "fox" {
-  with_selector     = "os=ubuntu-zfs,ubuntu=resolute"
+  with_selector     = "os=ubuntu-zfs,ubuntu=${local.fox_release}"
   with_architecture = "x86"
   with_status       = ["available"]
   most_recent       = true
