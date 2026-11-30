@@ -13,10 +13,34 @@ lm_sensors_modules:
 # kernel alarm bit (and netdata's debugfs.plugin) flap clear<->alarm dozens of
 # times a day. Raise the limit to a genuine over-temp threshold (Tjmax ~100C),
 # keeping the chip's 5C hysteresis band, so the alarm means something.
+#
+# The firmware leaves in1-in14 at min==max==0, so every reading sits above its
+# limit: the kernel alarm bit stays set (in5, which has none, trips netdata's
+# own limit check) and debugfs.plugin logs each rail as an alarm on every
+# start. The readings are raw ADC values without the board's divider scaling,
+# so ignore the rails rather than invent limits. The chassis-intrusion latches
+# are set with no switch wired, so ignore them too. in0 (Vcore) keeps a real
+# limit and stays charted. Feature names per `sensors -u nct6798-isa-02a0`.
 lm_sensors_config: |
   chip "nct6798-isa-02a0"
       set temp7_max 90
       set temp7_max_hyst 85
+      ignore in1
+      ignore in2
+      ignore in3
+      ignore in4
+      ignore in5
+      ignore in6
+      ignore in7
+      ignore in8
+      ignore in9
+      ignore in10
+      ignore in11
+      ignore in12
+      ignore in13
+      ignore in14
+      ignore intrusion0
+      ignore intrusion1
 
 # zram is the primary swap; the partition in storage_pug.yml is the overflow
 # (notes/swap_strategy.md).

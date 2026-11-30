@@ -36,13 +36,35 @@ lm_sensors_modules:
 # journal lines/day). temp4/temp6 (AUXTIN1/3) read plausible values and stay
 # quiet, so they are left charted. in6 is the same story on the voltage side:
 # an unwired rail reading 0 V with min==max==0, whose kernel alarm bit flaps
-# clear<->alarm (~500 lines/day). Feature names per `sensors -u nct6798-isa-0290`.
+# clear<->alarm (~500 lines/day). The firmware leaves the other rails, in1-in14,
+# at min==max==0 too, so each reading sits above its limit: the alarm bit stays
+# set (in5, which has none, trips netdata's own limit check) and debugfs.plugin
+# logs every rail as an alarm on each start. Those readings are raw ADC values
+# without the board's divider scaling, so they are ignored rather than given
+# invented limits. The chassis-intrusion latches are set with no switch wired.
+# in0 (Vcore) keeps a real limit and stays charted. Feature names per
+# `sensors -u nct6798-isa-0290`.
 lm_sensors_config: |
   chip "nct6798-isa-0290"
       ignore temp3
       ignore temp5
       ignore temp7
+      ignore in1
+      ignore in2
+      ignore in3
+      ignore in4
+      ignore in5
       ignore in6
+      ignore in7
+      ignore in8
+      ignore in9
+      ignore in10
+      ignore in11
+      ignore in12
+      ignore in13
+      ignore in14
+      ignore intrusion0
+      ignore intrusion1
 
 # Parent of homeassistant's mac_iot podman macvlan network: the netplan-named
 # eth0.4 subinterface (see vlans.iot below).
