@@ -1,27 +1,3 @@
 ---
 # Add temporary teardown tasks here when retiring services from the fleet.
-
-# Drop once lab has converged; hosts without the VM skip. The zvol and its
-# parent datasets stay for the operator to destroy by hand.
-- name: Retire the macOS VM unit
-  import_role:
-    name: systemd_unit
-    tasks_from: remove
-  vars:
-    systemd_unit_args:
-      dest: macos-vm-base.service
-  tags:
-    - retired_services
-    - macos_vm
-
-- name: Retire the macOS VM workdir dataset
-  import_role:
-    name: zfs_dataset
-    tasks_from: remove
-  vars:
-    zfs_dataset_args:
-      dataset: rpool/macos_vm
-      mountpoint: /var/lib/macos_vm
-  tags:
-    - retired_services
-    - macos_vm
+[]
