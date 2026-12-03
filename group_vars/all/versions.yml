@@ -176,18 +176,6 @@ lnav_artifacts:
     url: "https://github.com/tstack/lnav/releases/download/v0.14.0/lnav-0.14.0-linux-musl-arm64.zip"
     sha256: "027e9f540567cd0e9ba00335ab9be0275a414b14608e10d49dc2d6a2633aa546"
 
-# Both OSX-KVM artifacts pin the same commit. Replace OpenCore only during a
-# planned reinstall: the per-VM copy carries NVRAM and iCloud state. Detailed
-# lifecycle guidance lives in notes/macos-vm-design.md; the macOS release itself
-# is the recovery board id in roles/macos_vm/tasks/main.yml.
-macos_vm_osx_kvm_commit: 4c378a4b5e0b219783683012bec680325eb40719  # 2026-01-26
-macos_vm_opencore_artifact:
-  url: "{{ mirror_raw_githubusercontent }}/kholia/OSX-KVM/{{ macos_vm_osx_kvm_commit }}/OpenCore/OpenCore.qcow2"
-  sha256: "6ed36c0c2a4206ccc695f6b1a734a1cc6f94d288b0517c705d351c63cb92a6f3"
-macos_vm_fetch_macos_artifact:
-  url: "{{ mirror_raw_githubusercontent }}/kholia/OSX-KVM/{{ macos_vm_osx_kvm_commit }}/fetch-macOS-v2.py"
-  sha256: "39ac6d26bd265f5d32198062f515ad15ef93afb7a74e702be2b008090d5bd5f3"
-
 # The live MinIO dataset uses the legacy fs backend. Newer servers require a
 # data migration, plus console/OIDC and provisioning validation before upgrading.
 # These discontinued upstream packages are preserved in the public homelab

@@ -1,0 +1,52 @@
+---
+# Recreate what the retired macos_vm role left on lab: its workdir dataset,
+# mounted and holding a file, and its unit.
+- name: _setup | Create the retired macOS VM workdir dataset
+  import_role:
+    name: zfs_dataset
+    tasks_from: dataset
+  vars:
+    zfs_dataset_args:
+      dataset: rpool/macos_vm
+      mountpoint: /var/lib/macos_vm
+      owner: root
+      group: root
+      mode: '0711'
+
+- name: _setup | Write a file into the retired macOS VM workdir
+  copy:
+    content: fixture
+    dest: /var/lib/macos_vm/OpenCore.qcow2
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: _setup | Install a disposable macOS VM unit
+  copy:
+    content: |
+      [Unit]
+      Description=retired fixture
+      After=zfs_mount_var_lib_macos_vm.service
+      Requires=zfs_mount_var_lib_macos_vm.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/true
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/macos-vm-base.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: _setup | Start the disposable macOS VM unit
+  systemd:
+    name: macos-vm-base.service
+    daemon_reload: true
+    enabled: true
+    state: started
+  become: true

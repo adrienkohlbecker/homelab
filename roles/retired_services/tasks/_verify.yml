@@ -1,3 +1,24 @@
 ---
-# Verify the active teardown tasks after the role converges.
-[]
+- name: _verify | Query retired units
+  systemd:
+    name: "{{ item }}"
+  loop:
+    - macos-vm-base.service
+    - zfs_mount_var_lib_macos_vm.service
+  register: retired_services_units
+  failed_when: retired_services_units.status.LoadState != 'not-found'
+  become: true
+
+- name: _verify | Stat retired leftovers
+  stat:
+    path: /var/lib/macos_vm
+  register: retired_services_leftovers
+  failed_when: retired_services_leftovers.stat.exists
+  become: true
+
+- name: _verify | Retired dataset is unmounted
+  command: zfs get -H -o value canmount,mounted rpool/macos_vm
+  register: retired_services_dataset_state
+  changed_when: false
+  failed_when: retired_services_dataset_state.stdout_lines != ['off', 'no']
+  become: true

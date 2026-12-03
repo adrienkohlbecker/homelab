@@ -119,7 +119,6 @@
     - profilarr
     - nexus
     - homepage
-    - macos_vm
 
 - name: CI runners
   hosts: lab,fox

@@ -70,9 +70,6 @@ lm_sensors_config: |
 # eth0.4 subinterface (see vlans.iot below).
 homeassistant_iot_parent: iot
 
-# First SMT sibling of four P-cores. CPUs 12-19 are E-cores on this i5-13500.
-macos_vm_cpu_pinset: "0,2,4,6"
-
 netplan:
   ethernets:
     # match.driver pins each block to a physical PCIe NIC. Without it
@@ -211,7 +208,6 @@ netdata_diskspace_blocklist:
   - /mnt/minio
   - /mnt/scratch
   - /mnt/services
-  - /var/lib/macos_vm
 
 # Netdata hosts the homepage_alerts sidecar polls through their public FQDNs.
 homepage_netdata_hosts:
