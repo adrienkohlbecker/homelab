@@ -346,6 +346,7 @@
         # Compose binds this address. Reapply the project after a site move.
         bunk_unifi_lan_ip: "{{ prod_network.hosts.bunk.physical }}"
         bunk_unifi_docker: /var/packages/ContainerManager/target/usr/bin/docker
+        bunk_unifi_serve_target: "{{ bunk_unifi_lan_ip }}:8443"
       block:
         - name: Check that Synology Container Manager is installed
           stat:
@@ -415,3 +416,37 @@
           register: bunk_unifi_up
           changed_when: >-
             bunk_unifi_up.stderr is search('(?m)^[ \t]*(Container|Network) .+ (Created|Recreated|Started)[ \t]*$')
+
+        - name: Read Bunk's Tailscale Serve configuration
+          command:
+            argv:
+              - "{{ tailscale_bin }}"
+              - serve
+              - status
+              - --json
+          register: bunk_unifi_serve_status
+          changed_when: false
+          check_mode: false
+
+        - name: Reconcile the UniFi tailnet TCP forward
+          when: >-
+            (bunk_unifi_serve_status.stdout | from_json).get('TCP', {}).get('8443', {}).get('TCPForward')
+            != bunk_unifi_serve_target
+          block:
+            - name: Preview the UniFi tailnet TCP forward
+              when: ansible_check_mode
+              debug:
+                msg: "Tailscale Serve TCP port 8443 will forward to {{ bunk_unifi_serve_target }}."
+              changed_when: true
+
+            - name: Forward the UniFi console over Tailscale
+              when: not ansible_check_mode
+              command:
+                argv:
+                  - "{{ tailscale_bin }}"
+                  - serve
+                  - --bg
+                  - --yes
+                  - --tcp=8443
+                  - "tcp://{{ bunk_unifi_serve_target }}"
+              changed_when: true
