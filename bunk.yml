@@ -343,11 +343,21 @@
         - unifi_network
       vars:
         bunk_unifi_dir: /volume1/unifi_network
-        # Compose binds this address. Reapply the project after a site move.
-        bunk_unifi_lan_ip: "{{ prod_network.hosts.bunk.physical }}"
+        bunk_unifi_lan: "{{ ansible_facts.default_ipv4 }}"
+        bunk_unifi_lan_subnet: "{{ bunk_unifi_lan.network ~ '/' ~ bunk_unifi_lan.prefix }}"
+        bunk_unifi_private_ip: 172.31.240.2
         bunk_unifi_docker: /var/packages/ContainerManager/target/usr/bin/docker
-        bunk_unifi_serve_target: "{{ bunk_unifi_lan_ip }}:8443"
+        # The host can reach the private bridge directly despite macvlan isolation.
+        bunk_unifi_serve_target: "{{ bunk_unifi_private_ip }}:8443"
       block:
+        - name: Check that the UniFi reservation matches Bunk's LAN
+          assert:
+            that:
+              - bunk_unifi_lan.address == prod_network.hosts.bunk.physical
+              - (bunk_unifi_lan_ip | ansible.utils.ipaddr(bunk_unifi_lan_subnet)) is string
+              - bunk_unifi_lan_ip not in [bunk_unifi_lan.address, bunk_unifi_lan.gateway]
+            fail_msg: Set the UniFi reservation for Bunk's current LAN before applying.
+
         - name: Check that Synology Container Manager is installed
           stat:
             path: "{{ bunk_unifi_docker }}"

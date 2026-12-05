@@ -62,6 +62,11 @@ tailscale_advertise_routes: >-
      else [prod_network.sites[network.hosts.bunk.site].cidr] }}
 # DSM package binary path (vs lab/pug's apt-installed `tailscale` on PATH).
 tailscale_bin: /var/packages/Tailscale/target/bin/tailscale
+
+# Reserve this static address for the controller's macvlan MAC in the Freebox.
+bunk_unifi_lan_ip: 192.168.1.26
+bunk_unifi_mac: "02:55:4e:49:46:1a"
+
 # Pin a distinct underlay port so bunk has a stable public endpoint at its site:
 # roaming clients then reach its subnet router / exit node DIRECTLY (1:1 router
 # forward) instead of relaying through fox's DERP. The site has its own WAN,

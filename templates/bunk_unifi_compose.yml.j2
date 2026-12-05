@@ -13,14 +13,14 @@ services:
         condition: service_healthy
     volumes:
       - ./config:/config
+    # Compose 2.20 applies the service MAC to its highest-priority network.
+    mac_address: '{{ bunk_unifi_mac }}'
     networks:
-      - default
-      - database
-    ports:
-      - '{{ bunk_unifi_lan_ip }}:8443:8443'
-      - '{{ bunk_unifi_lan_ip }}:8080:8080'
-      - '{{ bunk_unifi_lan_ip }}:3478:3478/udp'
-      - '{{ bunk_unifi_lan_ip }}:10001:10001/udp'
+      lan:
+        priority: 100
+        ipv4_address: {{ bunk_unifi_lan_ip }}
+      backend:
+        ipv4_address: {{ bunk_unifi_private_ip }}
     healthcheck:
       # The status endpoint returns HTTP 200 while the application initializes.
       test:
@@ -43,7 +43,9 @@ services:
       - ./mongodb:/data/db
       - ./mongodb_config:/data/configdb
     networks:
-      - database
+      backend:
+        # MongoDB starts first, so keep its IP clear of the Serve backend IP.
+        ipv4_address: 172.31.240.3
     healthcheck:
       test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/27017']
       interval: 5s
@@ -53,5 +55,16 @@ services:
       retries: 12
 
 networks:
-  database:
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: '{{ bunk_unifi_lan.interface }}'
+    ipam:
+      config:
+        - subnet: {{ bunk_unifi_lan_subnet }}
+          gateway: {{ bunk_unifi_lan.gateway }}
+  backend:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.31.240.0/28
