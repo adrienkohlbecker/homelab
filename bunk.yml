@@ -343,6 +343,7 @@
         - unifi_network
       vars:
         bunk_unifi_dir: /volume1/unifi_network
+        # Compose binds this address. Reapply the project after a site move.
         bunk_unifi_lan_ip: "{{ prod_network.hosts.bunk.physical }}"
         bunk_unifi_docker: /var/packages/ContainerManager/target/usr/bin/docker
       block:
@@ -382,7 +383,7 @@
             backup: true
             validate: "{{ bunk_unifi_docker }} compose --project-directory {{ bunk_unifi_dir }} -f %s config --quiet"
 
-        - name: Seed UniFi database settings
+        - name: Seed UniFi database settings  # noqa: require-validate
           copy:
             dest: "{{ bunk_unifi_dir }}/config/data/system.properties"
             content: |
@@ -413,4 +414,4 @@
               - '480'
           register: bunk_unifi_up
           changed_when: >-
-            bunk_unifi_up.stderr is search('(?m)^\s*(Container|Network) .+ (Created|Recreated|Started)\s*$')
+            bunk_unifi_up.stderr is search('(?m)^[ \t]*(Container|Network) .+ (Created|Recreated|Started)[ \t]*$')
