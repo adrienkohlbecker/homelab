@@ -336,3 +336,80 @@
             dest: "{{ ansible_user_dir }}/.terminfo/x/xterm-ghostty"
             mode: "0644"
             backup: true
+
+    - name: Configure UniFi Network
+      become: true
+      tags:
+        - unifi_network
+      vars:
+        bunk_unifi_dir: /volume1/unifi_network
+        bunk_unifi_lan_ip: "{{ prod_network.hosts.bunk.physical }}"
+        bunk_unifi_docker: /var/packages/ContainerManager/target/usr/bin/docker
+      block:
+        - name: Check that Synology Container Manager is installed
+          stat:
+            path: "{{ bunk_unifi_docker }}"
+            follow: true
+          register: bunk_unifi_package
+
+        - name: Require Synology Container Manager for deployment
+          when: not ansible_check_mode
+          assert:
+            that: bunk_unifi_package.stat.exists
+            fail_msg: Install and start Container Manager in DSM Package Center.
+
+        - name: Create the UniFi project and state directories
+          file:
+            path: "{{ bunk_unifi_dir ~ item.path }}"
+            state: directory
+            owner: "{{ item.owner }}"
+            group: "{{ item.owner }}"
+            mode: "0700"
+          loop:
+            - { path: '', owner: '0' }
+            - { path: /config, owner: '999' }
+            - { path: /config/data, owner: '999' }
+            - { path: /mongodb, owner: '999' }
+            - { path: /mongodb_config, owner: '999' }
+
+        - name: Write the UniFi Compose project
+          template:
+            src: bunk_unifi_compose.yml.j2
+            dest: "{{ bunk_unifi_dir }}/compose.yaml"
+            owner: root
+            group: root
+            mode: "0600"
+            backup: true
+            validate: "{{ bunk_unifi_docker }} compose --project-directory {{ bunk_unifi_dir }} -f %s config --quiet"
+
+        - name: Seed UniFi database settings
+          copy:
+            dest: "{{ bunk_unifi_dir }}/config/data/system.properties"
+            content: |
+              db.mongo.local=false
+              db.mongo.uri=mongodb://database:27017/unifi
+              statdb.mongo.uri=mongodb://database:27017/unifi_stat
+              unifi.db.name=unifi
+            owner: '999'
+            group: '999'
+            mode: "0600"
+            backup: true
+            force: false
+
+        - name: Start the UniFi Compose project
+          when: not ansible_check_mode
+          command:
+            chdir: "{{ bunk_unifi_dir }}"
+            argv:
+              - "{{ bunk_unifi_docker }}"
+              - compose
+              - --ansi
+              - never
+              - up
+              - --detach
+              - --wait
+              - --wait-timeout
+              - '240'
+          register: bunk_unifi_up
+          changed_when: >-
+            bunk_unifi_up.stderr is search('(?m)^\s*(Container|Network) .+ (Created|Recreated|Started)\s*$')

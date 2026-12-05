@@ -1,0 +1,50 @@
+services:
+  network:
+    image: {{ bunk_unifi_network_image }}
+    environment:
+      PUID: '999'
+      PGID: '999'
+      MEM_STARTUP: '192'
+      MEM_LIMIT: '512'
+    mem_limit: 896m
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      - ./config:/config
+    networks:
+      - default
+      - database
+    ports:
+      - '{{ bunk_unifi_lan_ip }}:8443:8443'
+      - '{{ bunk_unifi_lan_ip }}:8080:8080'
+      - '{{ bunk_unifi_lan_ip }}:3478:3478/udp'
+      - '{{ bunk_unifi_lan_ip }}:10001:10001/udp'
+    healthcheck:
+      test: [CMD, curl, --insecure, --fail, --silent, --max-time, '5', 'https://127.0.0.1:8443/status']
+      interval: 15s
+      timeout: 6s
+      start_period: 90s
+      retries: 5
+
+  database:
+    # Bunk's Celeron lacks AVX. This build targets Nehalem.
+    image: {{ bunk_unifi_mongodb_image }}
+    command: [--bind_ip_all, --wiredTigerCacheSizeGB, '0.25']
+    mem_limit: 448m
+    restart: unless-stopped
+    volumes:
+      - ./mongodb:/data/db
+      - ./mongodb_config:/data/configdb
+    networks:
+      - database
+    healthcheck:
+      test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/27017']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  database:
+    internal: true
