@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+map $http_upgrade $unifi_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name {{ bunk_unifi_proxy_hostname }};
+    include /usr/syno/etc/www/certificate/system_FQDN/cert.conf*;
+
+    allow 127.0.0.1;
+    allow ::1;
+    allow {{ bunk_unifi_lan_subnet }};
+    allow 100.64.0.0/10;
+    allow fd7a:115c:a1e0::/48;
+    deny all;
+
+    location / {
+        proxy_pass https://{{ bunk_unifi_private_ip }}:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $unifi_connection_upgrade;
+    }
+}

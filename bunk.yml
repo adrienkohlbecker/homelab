@@ -1,6 +1,10 @@
 - name: Configure bunk
   hosts: bunk
   strategy: linear
+  vars:
+    bunk_unifi_lan: "{{ ansible_facts.default_ipv4 }}"
+    bunk_unifi_lan_subnet: "{{ bunk_unifi_lan.network ~ '/' ~ bunk_unifi_lan.prefix }}"
+    bunk_unifi_private_ip: 172.31.240.2
   tasks:
     - name: Configure offsite backup rsync
       tags:
@@ -343,9 +347,6 @@
         - unifi_network
       vars:
         bunk_unifi_dir: /volume1/unifi_network
-        bunk_unifi_lan: "{{ ansible_facts.default_ipv4 }}"
-        bunk_unifi_lan_subnet: "{{ bunk_unifi_lan.network ~ '/' ~ bunk_unifi_lan.prefix }}"
-        bunk_unifi_private_ip: 172.31.240.2
         bunk_unifi_docker: /var/packages/ContainerManager/target/usr/bin/docker
         # The host can reach the private bridge directly despite macvlan isolation.
         bunk_unifi_serve_target: "{{ bunk_unifi_private_ip }}:8443"
@@ -460,3 +461,60 @@
                   - --tcp=8443
                   - "tcp://{{ bunk_unifi_serve_target }}"
               changed_when: true
+
+    - name: Configure the DSM UniFi HTTPS proxy
+      become: true
+      tags:
+        - unifi_network
+        - unifi_proxy
+      vars:
+        bunk_unifi_proxy_conf: /etc/nginx/conf.d/http.unifi_network.conf
+        bunk_unifi_proxy_hostname: "unifi.{{ inventory_hostname }}.{{ domain }}"
+      block:
+        - name: Install the UniFi virtual host  # noqa: require-validate
+          template:
+            src: bunk_unifi_proxy.conf.j2
+            dest: "{{ bunk_unifi_proxy_conf }}"
+            owner: root
+            group: root
+            mode: "0640"
+            backup: true
+          register: bunk_unifi_proxy_config
+
+        - name: Validate the installed DSM nginx configuration
+          when:
+            - not ansible_check_mode
+            - bunk_unifi_proxy_config.changed
+          command: /usr/bin/nginx -t
+          changed_when: false
+
+        - name: Reload DSM nginx
+          when:
+            - not ansible_check_mode
+            - bunk_unifi_proxy_config.changed
+          systemd:
+            name: nginx.service
+            state: reloaded
+
+      rescue:
+        - name: Restore the previous UniFi virtual host  # noqa: command-instead-of-module
+          when: bunk_unifi_proxy_config.backup_file is defined
+          command:
+            argv:
+              - mv
+              - --
+              - "{{ bunk_unifi_proxy_config.backup_file }}"
+              - "{{ bunk_unifi_proxy_conf }}"
+          changed_when: true
+
+        - name: Remove the new UniFi virtual host after validation or reload fails
+          when:
+            - bunk_unifi_proxy_config.changed | default(false)
+            - bunk_unifi_proxy_config.backup_file is not defined
+          file:
+            path: "{{ bunk_unifi_proxy_conf }}"
+            state: absent
+
+        - name: Report the UniFi proxy failure
+          fail:
+            msg: The UniFi proxy could not be configured. Inspect the failed task above.
