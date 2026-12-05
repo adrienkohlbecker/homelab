@@ -22,6 +22,10 @@ adguard_image:       docker.io/adguard/adguardhome:v0.107.77  # 2026-06-02
 authelia_image:      docker.io/authelia/authelia:4.39.19  # 2026-04-12
 bazarr_image:        docker.io/linuxserver/bazarr:1.5.2  # 2026-05-11
 
+bunk_unifi_network_image: docker.io/linuxserver/unifi-network-application:10.6.109-ls157  # 2026-12-02
+# AVX-free build from https://github.com/dev-ferris/overleaf-noavx/tree/main/mongodb-noavx
+bunk_unifi_mongodb_image: docker.io/devferris/mongodb-no-avx:8.0.17-nehalem@sha256:3e065b3c7908c25cdbac09995e1ca53b35a6936c936b39273709a92ec877675b  # 2026-10-27
+
 headscale_image:     docker.io/headscale/headscale:0.26.1  # 2026-06-06
 
 homeassistant_image: ghcr.io/home-assistant/home-assistant:2026.10.1  # 2026-10-10
@@ -209,9 +213,6 @@ refind_theme_artifact:
 rrsync_artifact:
   url: "https://raw.githubusercontent.com/RsyncProject/rsync/v3.4.1/support/rrsync"
   sha256: "0bb743f8155907ed2a337c12a4672c67269e372803939ec98dac497edc714c9b"
-
-bunk_unifi_network_image: lscr.io/linuxserver/unifi-network-application:10.6.109-ls157
-bunk_unifi_mongodb_image: docker.io/devferris/mongodb-no-avx:8.0.17-nehalem@sha256:3e065b3c7908c25cdbac09995e1ca53b35a6936c936b39273709a92ec877675b
 
 # acme.sh: issues and deploys bunk's DSM certificate.
 acme_sh_artifact:
