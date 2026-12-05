@@ -22,11 +22,16 @@ services:
       - '{{ bunk_unifi_lan_ip }}:3478:3478/udp'
       - '{{ bunk_unifi_lan_ip }}:10001:10001/udp'
     healthcheck:
-      test: [CMD, curl, --insecure, --fail, --silent, --max-time, '5', 'https://127.0.0.1:8443/status']
+      # The status endpoint returns HTTP 200 while the application initializes.
+      test:
+        - CMD-SHELL
+        - >-
+          curl --insecure --fail --silent --max-time 5 https://127.0.0.1:8443/status
+          | jq -es '.[0].meta.up == true' >/dev/null
       interval: 15s
       timeout: 6s
-      start_period: 90s
-      retries: 5
+      start_period: 240s
+      retries: 10
 
   database:
     # Bunk's Celeron lacks AVX. This build targets Nehalem.

@@ -409,7 +409,7 @@
               - --detach
               - --wait
               - --wait-timeout
-              - '240'
+              - '420'
           register: bunk_unifi_up
           changed_when: >-
             bunk_unifi_up.stderr is search('(?m)^\s*(Container|Network) .+ (Created|Recreated|Started)\s*$')
