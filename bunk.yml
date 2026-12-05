@@ -408,8 +408,9 @@
               - up
               - --detach
               - --wait
+              # Compose starts this timer after service startup and dependency waits.
               - --wait-timeout
-              - '420'
+              - '480'
           register: bunk_unifi_up
           changed_when: >-
             bunk_unifi_up.stderr is search('(?m)^\s*(Container|Network) .+ (Created|Recreated|Started)\s*$')

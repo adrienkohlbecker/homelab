@@ -17,6 +17,8 @@ ROOT = Path(__file__).parents[1]
         ('{"meta":{"rc":"ok","up":false,"server_running":false}}', False),
         ('{"meta":{"rc":"ok","up":true}}', True),
         ("", False),
+        ("<html>Service unavailable</html>", False),
+        ('{"meta":{"rc":"ok"}}', False),
     ],
 )
 def test_unifi_healthcheck_waits_for_application(status: str, ready: bool) -> None:

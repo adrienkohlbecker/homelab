@@ -48,6 +48,8 @@ services:
       test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/27017']
       interval: 5s
       timeout: 3s
+      # WiredTiger may need to recover from an unclean shutdown.
+      start_period: 60s
       retries: 12
 
 networks:
