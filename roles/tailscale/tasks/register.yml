@@ -41,8 +41,8 @@
 
 # Mint a short-lived, single-use key only for an unregistered node. Control-plane
 # commands run on tailscale_headscale_host; check mode skips their mutations.
-# The node is not ephemeral because subnet routers must survive disconnects, and
-# Headscale 0.26 requires the numeric user ID.
+# The node is not ephemeral because subnet routers must survive disconnects.
+# A numeric user ID associates the key with the node's intended owner.
 - name: register | Provision a single-use pre-auth key from the control plane
   when:
     - not ansible_check_mode

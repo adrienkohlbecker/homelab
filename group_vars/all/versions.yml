@@ -26,7 +26,7 @@ bunk_unifi_network_image: docker.io/linuxserver/unifi-network-application:10.6.1
 # AVX-free build from https://github.com/dev-ferris/overleaf-noavx/tree/main/mongodb-noavx
 bunk_unifi_mongodb_image: docker.io/devferris/mongodb-no-avx:8.0.17-nehalem@sha256:3e065b3c7908c25cdbac09995e1ca53b35a6936c936b39273709a92ec877675b  # 2026-10-27
 
-headscale_image:     docker.io/headscale/headscale:0.26.1  # 2026-06-06
+headscale_image:     docker.io/headscale/headscale:0.29.8  # 2026-11-26
 
 homeassistant_image: ghcr.io/home-assistant/home-assistant:2026.10.1  # 2026-10-10
 homepage_image:      ghcr.io/gethomepage/homepage:v1.13  # 2026-05-08 (v1.13.0)
