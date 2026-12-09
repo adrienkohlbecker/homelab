@@ -112,7 +112,8 @@ sites:
     # The Freebox only lets the X of 192.168.X.0/24 be set, so the site runs on
     # the router's LAN below instead of its planned /24.
     status: drift
-    lan: { cidr: 192.168.1.0/24, gateway: 192.168.1.254 }
+    # `routes`: extra LAN hosts bunk advertises to the tailnet (host_vars/bunk.yml).
+    lan: { cidr: 192.168.1.0/24, gateway: 192.168.1.254, routes: [192.168.1.159/32] }
   bonniers:
     cidr: 10.123.57.0/24
     gateway: 10.123.57.1

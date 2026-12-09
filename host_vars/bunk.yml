@@ -51,13 +51,15 @@ bunk_offsite_backup_sources:
 # a more specific route here would pull roaming clients' home traffic, including
 # the DNS VIP, through the NAS with no failover.
 #
-# At a site on a router-imposed `lan` it advertises only itself and that router:
-# those 192.168.x LANs overlap the ones roaming clients often sit on, so the
-# whole /24 would pull their local traffic through bunk.
+# At a site on a router-imposed `lan` it advertises only itself, that router,
+# and the lan's listed `routes`: those 192.168.x LANs overlap the ones roaming
+# clients often sit on, so the whole /24 would pull their local traffic through
+# bunk.
 tailscale_advertise_routes: >-
   {{ [] if network.hosts.bunk.site == 'home'
      else [prod_network.hosts.bunk.physical ~ '/32',
            prod_network.sites[network.hosts.bunk.site].lan.gateway ~ '/32']
+          + prod_network.sites[network.hosts.bunk.site].lan.routes | default([])
      if prod_network.sites[network.hosts.bunk.site].lan is defined
      else [prod_network.sites[network.hosts.bunk.site].cidr] }}
 # DSM package binary path (vs lab/pug's apt-installed `tailscale` on PATH).
