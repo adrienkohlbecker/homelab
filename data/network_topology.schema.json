@@ -87,7 +87,13 @@
           "required": ["cidr", "gateway"],
           "properties": {
             "cidr": { "$ref": "#/$defs/router_lan_cidr" },
-            "gateway": { "$ref": "#/$defs/router_lan_ip" }
+            "gateway": { "$ref": "#/$defs/router_lan_ip" },
+            "routes": {
+              "type": "array",
+              "description": "Additional LAN host routes advertised to the tailnet.",
+              "items": { "type": "string", "pattern": "^192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}/32$" },
+              "uniqueItems": true
+            }
           }
         },
         "vlans": {

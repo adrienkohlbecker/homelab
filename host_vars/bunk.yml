@@ -66,7 +66,7 @@ tailscale_advertise_routes: >-
 tailscale_bin: /var/packages/Tailscale/target/bin/tailscale
 
 # Reserve this static address for the controller's macvlan MAC in the Freebox.
-bunk_unifi_lan_ip: 192.168.1.26
+bunk_unifi_lan_ip: 192.168.56.26
 bunk_unifi_mac: "02:55:4e:49:46:1a"
 
 # Pin a distinct underlay port so bunk has a stable public endpoint at its site:

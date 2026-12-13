@@ -112,8 +112,12 @@ sites:
     # The Freebox only lets the X of 192.168.X.0/24 be set, so the site runs on
     # the router's LAN below instead of its planned /24.
     status: drift
-    # `routes`: extra LAN hosts bunk advertises to the tailnet (host_vars/bunk.yml).
-    lan: { cidr: 192.168.1.0/24, gateway: 192.168.1.254, routes: [192.168.1.159/32] }
+    lan:
+      cidr: 192.168.56.0/24
+      gateway: 192.168.56.254
+      # Extra LAN hosts Bunk advertises to the tailnet.
+      routes:
+        - 192.168.56.159/32
   bonniers:
     cidr: 10.123.57.0/24
     gateway: 10.123.57.1
@@ -138,7 +142,7 @@ hosts:
   pom:  { site: home,     slot: 2, physical: 10.123.0.4,  wireguard: 10.123.64.4, status: planned }
   # bunk sits at Brumath since 2026-11-18. Its Bonniers values are site: bonniers,
   # physical: 10.123.57.3; at home it took slot: 4, physical: 10.123.0.6.
-  bunk: { site: brumath,           physical: 192.168.1.25, wireguard: 10.123.121.3, tailscale: 100.64.0.5 }
+  bunk: { site: brumath,           physical: 192.168.56.25, wireguard: 10.123.121.3, tailscale: 100.64.0.5 }
   fox:  { site: hetzner,           physical: 10.123.55.2, wireguard: 10.123.119.2, tailscale: 100.64.0.6 }
 
 # Wireguard overlay. Server peer addresses are `hosts.<n>.wireguard`;
