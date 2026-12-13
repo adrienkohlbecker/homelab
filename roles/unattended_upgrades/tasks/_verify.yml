@@ -27,7 +27,10 @@
       - '"APT::Periodic::Unattended-Upgrade \"1\"" in unattended_upgrades_verify_aptconfig.stdout'
       - '"APT::Periodic::Update-Package-Lists \"1\"" in unattended_upgrades_verify_aptconfig.stdout'
       - '"APT::Periodic::AutocleanInterval \"7\"" in unattended_upgrades_verify_aptconfig.stdout'
-      - '"Unattended-Upgrade::Automatic-Reboot \"false\"" in unattended_upgrades_verify_aptconfig.stdout'
+      - '"Unattended-Upgrade::Automatic-Reboot \"true\"" in unattended_upgrades_verify_aptconfig.stdout'
+      - >-
+        'Unattended-Upgrade::Automatic-Reboot-Time "' ~ unattended_upgrades_reboot_times[inventory_hostname] ~ '";'
+        in unattended_upgrades_verify_aptconfig.stdout_lines
       - '"Unattended-Upgrade::Mail \"root\"" in unattended_upgrades_verify_aptconfig.stdout'
       - '"Unattended-Upgrade::SyslogEnable \"true\"" in unattended_upgrades_verify_aptconfig.stdout'
       - '"\"^linux-(image|headers|modules)\"" in unattended_upgrades_verify_aptconfig.stdout'

@@ -1,3 +1,12 @@
+- name: Require distinct UTC reboot slots across the fleet
+  assert:
+    that:
+      - inventory_hostname in unattended_upgrades_reboot_times
+      - unattended_upgrades_reboot_times.values() | reject('match', '^([01][0-9]|2[0-3]):[0-5][0-9]$') | list | length == 0
+      - unattended_upgrades_reboot_times.values() | unique | length == unattended_upgrades_reboot_times | length
+  tags:
+    - unattended_upgrades
+
 - name: Install unattended-upgrades
   apt:
     pkg:
@@ -28,8 +37,8 @@
 # The stock 50unattended-upgrades conffile stays pristine; the local override
 # sorts after it.
 - name: Configure unattended-upgrades
-  copy:
-    src: "{{ item }}"
+  template:
+    src: "{{ item }}.j2"
     dest: /etc/apt/apt.conf.d/{{ item }}
     owner: root
     group: root

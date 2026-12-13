@@ -25,9 +25,9 @@ Unattended-Upgrade::MailReport "only-on-error";
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 
-// Explicit although "false" is the default: site.yml's reboot check drains
-// /var/run/reboot-required serially behind the DNS-safety gate, which an
-// unattended reboot would bypass.
-Unattended-Upgrade::Automatic-Reboot "false";
+// shutdown interprets HH:MM in the host timezone (UTC). The AdGuard
+// reboot guard cancels imminent reboots if the other resolver is down.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ unattended_upgrades_reboot_times[inventory_hostname] }}";
 
 Unattended-Upgrade::SyslogEnable "true";
