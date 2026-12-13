@@ -47,6 +47,18 @@ update_lock() {
     LOCK_PID=$!
     echo "lock taken - no peer answered DNS" >&2
   fi
+
+  # logind checks block locks when scheduling shutdown, not at execution.
+  # Only cancel imminent reboots: a peer may itself be rebooting in an
+  # earlier slot. ScheduledShutdown returns (action, realtime microseconds).
+  local scheduled action usec
+  scheduled=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager ScheduledShutdown)
+  read -r _ action usec <<<"$scheduled"
+  if [[ $action == '"reboot"' ]] && ((usec <= (EPOCHSECONDS + 600) * 1000000)); then
+    echo "Cancelling imminent reboot - no healthy DNS peer" >&2
+    shutdown -c
+  fi
 }
 
 trap 'release_lock; exit 0' SIGTERM SIGINT

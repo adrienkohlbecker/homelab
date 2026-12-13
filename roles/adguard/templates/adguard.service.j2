@@ -9,6 +9,9 @@ Wants=network-online.target
    it (After=nss-lookup.target) only start once this resolver answers
    (--sdnotify=healthy gates active on a passing health probe). #}
 Before=nss-lookup.target
+{# Reverse shutdown ordering releases the DNS VIP before AdGuard exits,
+   including for scheduled reboots outside the Ansible reboot play. #}
+Before=keepalived.service
 Wants=nss-lookup.target
 StartLimitIntervalSec=0
 {% if zfs_root %}

@@ -171,6 +171,30 @@
     nginx_verify_authelia_gate_args:
       subdomain: adguard
 
+# Simulate losing the peer after unattended-upgrades schedules a reboot.
+# Stay outside the last five minutes when logind blocks new logins.
+- name: _verify | Schedule a reboot before the guard takes its lock
+  become: true
+  shell: |
+    set -euo pipefail
+    systemctl stop adguard_reboot_guard.service
+    shutdown -r +8
+    busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ScheduledShutdown | grep reboot
+    systemctl start adguard_reboot_guard.service
+  args:
+    executable: /bin/bash
+  changed_when: true
+  timeout: 45
+
+- name: _verify | Guard cancels an imminent reboot when the peer is down
+  command: busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ScheduledShutdown
+  register: adguard_verify_schedule
+  changed_when: false
+  until: "'(st) \"\"' in adguard_verify_schedule.stdout"
+  retries: 12
+  delay: 2
+  become: true
+
 # Plain grep (not -q): it consumes all input so systemd-inhibit never
 # takes a SIGPIPE under pipefail, and the matching line lands in the
 # task output for debugging.
