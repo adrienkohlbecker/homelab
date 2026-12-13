@@ -5,23 +5,13 @@
 // Allowed-Origins stays stock (release, security, ESM): -updates and
 // third-party repos ride operator-driven converge via apt_upgrade.
 
-// Keep kernel upgrades operator-controlled so the swap reboots under
-// supervision. Scoped to the packages that replace the running kernel and set
-// /var/run/reboot-required -- image, headers, modules (incl. modules-extra) --
-// so userland kernel bits (linux-libc-dev, linux-firmware) still receive
-// security updates. Matched with re.match, so anchored at the start.
-Unattended-Upgrade::Package-Blacklist {
-    "^linux-(image|headers|modules)";
-};
-
 // Delivery routes via the postfix root alias (roles/postfix). The postfix role
 // converges after this one, but mail only fires on the later apt-daily timer.
 Unattended-Upgrade::Mail "root";
 Unattended-Upgrade::MailReport "only-on-error";
 
-// Kernel package GC is operator-driven: an unattended autoremove of a kernel
-// the bootloader or initrd still references risks an unbootable host with no
-// operator present. Superseded kernels are pruned during converge.
+// Skip the pre-upgrade kernel purge so the new image can be installed
+// before any eligible old kernels are removed by normal dependency cleanup.
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 
