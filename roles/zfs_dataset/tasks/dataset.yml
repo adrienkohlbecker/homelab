@@ -1,7 +1,7 @@
 # Generic zfs dataset creator. Inputs: caller passes a single dict
 # `zfs_dataset_args` with keys:
 #   dataset             full dataset path (e.g. rpool/services)
-#   mountpoint          mountpoint (e.g. /mnt/brumath)
+#   mountpoint          mountpoint (e.g. /mnt/hanau)
 #   extra_properties    optional dict of extra zfs properties to set
 #   owner               optional mountpoint dir owner (default: ansible_user_id)
 #   group               optional mountpoint dir group (default: ansible_user_id)

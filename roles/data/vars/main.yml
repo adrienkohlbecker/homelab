@@ -5,8 +5,8 @@
 # halves.
 data_datasets:
   - { name: data, mountpoint: /mnt/data }
-  - { name: brumath, mountpoint: /mnt/brumath }
-  - { name: eckwersheim, mountpoint: /mnt/eckwersheim }
+  - { name: hanau, mountpoint: /mnt/hanau }
+  - { name: peupliers, mountpoint: /mnt/peupliers }
 
 # Extra zfs properties applied to every site dataset.
 #

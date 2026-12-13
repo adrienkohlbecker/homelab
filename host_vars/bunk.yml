@@ -75,6 +75,6 @@ bunk_unifi_mac: "02:55:4e:49:46:1a"
 # independent of the home mappings (pug 41642, lab 41644).
 # DSM hardcodes the port in the package launcher (not /etc/default/tailscaled as
 # the apt unit does), so bunk.yml patches start-stop-status.
-# Requires a manual udp/16383 1:1 forward on the Brumath Freebox (+ DSM firewall
+# Requires a manual udp/16383 1:1 forward on the Hanau Freebox (+ DSM firewall
 # allow if enabled) -- off-fleet, see runbook.
 tailscale_port: 16383

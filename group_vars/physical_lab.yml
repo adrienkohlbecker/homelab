@@ -201,11 +201,11 @@ netdata_zfspool_thresholds:
   dozer: [ 85, 90, 95 ]
 netdata_diskspace_blocklist:
   - /
-  - /mnt/brumath
   - /mnt/data
-  - /mnt/eckwersheim
+  - /mnt/hanau
   - /mnt/media
   - /mnt/minio
+  - /mnt/peupliers
   - /mnt/scratch
   - /mnt/services
 
@@ -228,11 +228,11 @@ samba_shares:
   - name: data
     path: /mnt/data
     valid users: ak
-  - name: brumath
-    path: /mnt/brumath
+  - name: hanau
+    path: /mnt/hanau
     valid users: ak
-  - name: eckwersheim
-    path: /mnt/eckwersheim
+  - name: peupliers
+    path: /mnt/peupliers
     valid users: ak
 
 jellyfin_intel_qsv_enabled: true
