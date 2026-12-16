@@ -161,15 +161,6 @@ homeassistant_aioairctrl_wheel:
   sha256: "14354823d79e819fcd99cfe4213d191d943986ca7d605846ac11e7b51bb2d6a0"
   version: "0.3.1+ak3"
 
-# Jellyfin SSO/OIDC plugin (9p4/jellyfin-plugin-sso), arch-independent managed
-# .NET. Keep targetAbi at or below jellyfin_image; moving the server below 10.11
-# requires the 3.5.x plugin line. The role owns version-change cleanup; rollout
-# history lives in notes/archive/jellyfin_sso_rollout.md.
-jellyfin_sso_plugin_version: "4.0.0.4"  # 2026-03-20
-jellyfin_sso_plugin:
-  url: https://github.com/9p4/jellyfin-plugin-sso/releases/download/v{{ jellyfin_sso_plugin_version }}/sso-authentication_{{ jellyfin_sso_plugin_version }}.zip
-  sha256: c09f16ba31059a434ddd7f811e4f9608d4b4c4514cc80a5bf1ca33bee61e1107
-
 # lnav log viewer: static musl build, per-arch zip.
 lnav_version: "0.14.0"  # 2026-04-12
 lnav_artifacts:

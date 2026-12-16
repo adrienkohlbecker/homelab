@@ -84,125 +84,25 @@
   tags:
     - jellyfin
 
-# --- SSO/OIDC plugin (Authelia) -----------------------------------------
-# In-app OIDC login for the web client + Quick Connect for native apps.
-# NOT nginx forward-auth: the jellyfin nginx site stays auth:none so
-# native bearer-token clients (TVs/phones/mobile app) keep working. The
-# plugin DLLs + meta.json drop under /config/plugins/sso/; the OID config
-# and login button are seeded as files Jellyfin reads at startup (it only
-# rewrites them on a dashboard save, which the templates' headers forbid).
-# The image and ABI-compatible plugin versions are pinned together in
-# group_vars/all/versions.yml. Full rationale:
-# notes/archive/jellyfin_sso_rollout.md.
-- name: Install unzip for SSO plugin extraction
-  apt:
-    name: unzip
-    state: present
-  become: true
-  tags:
-    - jellyfin
-
-- name: Create SSO plugin directories
-  file:
-    dest: "{{ item }}"
-    state: directory
-    owner: jellyfin
-    group: media
-    mode: "0755"
-  become: true
-  loop:
-    - /mnt/services/jellyfin/plugins
-    - /mnt/services/jellyfin/plugins/sso
-  tags:
-    - jellyfin
-
-# Plugin policy: only SSO-Auth is source-controlled here, because it is
-# auth-critical -- a from-scratch rebuild must come up with working OIDC login.
-# Intro Skipper and Open Subtitles are operator-installed through Jellyfin and
-# left to its own updater. They are convenience features, and their state rides
-# the backed-up Jellyfin service directory. The fresh-install procedure lives in
-# notes/runbooks/jellyfin_postinstall.md.
+# Plugin policy: no plugin is source-controlled here. Intro Skipper and Open
+# Subtitles are operator-installed through Jellyfin and left to its own
+# updater; their state rides the backed-up Jellyfin service directory. The
+# fresh-install procedure lives in notes/runbooks/jellyfin_postinstall.md.
 #
-# Gate the download on the same version-stamped sentinel the Extract task
-# below keys off. The zip stages under /tmp, which is wiped on reboot and
-# aged out by systemd-tmpfiles -- so a bare get_url re-fetches every
-# converge once the file is gone, even though the plugin is already
-# installed. (CI misses this: its two converges run back-to-back with no
-# reboot, so /tmp still holds the zip and get_url's checksum short-circuits.)
-# When the version is already installed we skip the fetch entirely; a pin
-# bump removes the old sentinel match, so the download re-fires for the new
-# version.
-- name: Check whether the pinned SSO plugin version is installed
-  stat:
-    path: /mnt/services/jellyfin/plugins/sso/.installed-{{ jellyfin_sso_plugin_version }}
-  register: jellyfin_sso_sentinel
-  become: true
-  tags:
-    - jellyfin
-
-- name: Download SSO plugin
-  when: not jellyfin_sso_sentinel.stat.exists
-  get_url:
-    url: "{{ jellyfin_sso_plugin.url }}"
-    dest: /tmp/sso-authentication_{{ jellyfin_sso_plugin_version }}.zip
-    checksum: sha256:{{ jellyfin_sso_plugin.sha256 }}
-    mode: "0644"
-  become: true
-  tags:
-    - jellyfin
-
-# A version bump can rename the bundled assemblies (3.x shipped
-# IdentityModel.dll; 4.x ships Duende.IdentityModel.dll). unarchive
-# overwrites by name but never prunes, so the prior version's DLL would
-# linger beside the new one and risk an assembly-load conflict. On a
-# version change (sentinel absent) wipe the plugin dir so extract lands a
-# clean set; the OID runtime config lives under plugins/configurations/,
-# not here, so it is untouched.
-- name: Reset SSO plugin dir on a version change
-  when: not jellyfin_sso_sentinel.stat.exists
+# Remove the retired SSO-Auth plugin, its configuration (which holds the
+# OIDC client secret), and its provisioning fingerprint. This runs before
+# the unit restart so Jellyfin never migrates its database with the plugin
+# loaded. Users the plugin created keep its authentication provider and
+# need it reset to Default, with a password, in the dashboard.
+- name: Remove retired SSO plugin
   file:
-    path: /mnt/services/jellyfin/plugins/sso
-    state: "{{ item }}"
-    owner: jellyfin
-    group: media
-    mode: "0755"
+    path: "{{ item }}"
+    state: absent
   loop:
-    - absent
-    - directory
-  become: true
-  tags:
-    - jellyfin
-
-# Owner jellyfin is required, not cosmetic: the container runs as uid 0
-# mapped to the host jellyfin uid, so root-owned files on the host would
-# be unreadable inside it. unarchive's own content comparison isn't
-# reliably idempotent here (it re-reports changed on re-run), so gate on a
-# version-stamped sentinel: the marker name carries the version, so a pin
-# bump re-extracts (overwriting the stable-named DLLs) while an unchanged
-# version is a no-op.
-- name: Extract SSO plugin
-  # unarchive needs its source zip and destination directory to exist.
-  when: not (ansible_check_mode and jellyfin_user.changed)
-  unarchive:
-    src: /tmp/sso-authentication_{{ jellyfin_sso_plugin_version }}.zip
-    dest: /mnt/services/jellyfin/plugins/sso
-    remote_src: true
-    owner: jellyfin
-    group: media
-    creates: /mnt/services/jellyfin/plugins/sso/.installed-{{ jellyfin_sso_plugin_version }}
-  register: jellyfin_sso_extract
-  become: true
-  tags:
-    - jellyfin
-
-- name: Stamp installed SSO plugin version
-  when: jellyfin_sso_extract is changed
-  file:
-    path: /mnt/services/jellyfin/plugins/sso/.installed-{{ jellyfin_sso_plugin_version }}
-    state: touch
-    owner: jellyfin
-    group: media
-    mode: "0644"
+    - /mnt/services/jellyfin/plugins/sso
+    - /mnt/services/jellyfin/plugins/configurations/SSO-Auth.xml
+    - /mnt/services/jellyfin/.oidc_authelia.fingerprint
+  register: jellyfin_sso_removal
   become: true
   tags:
     - jellyfin
@@ -217,12 +117,6 @@
   tags:
     - jellyfin
 
-# The SSO plugin's OID provider is NOT seeded as a file here: it lives in
-# a custom SerializableDictionary whose XML only round-trips when the
-# plugin's own WriteXml produces it -- a hand-written config deserializes
-# to an empty dict and Jellyfin overwrites it. It's provisioned via the
-# plugin HTTP API after the service is up (see below).
-#
 # Render via copy:content + rstrip_newlines (not template:) because Jellyfin
 # rewrites these XML files via .NET's XmlSerializer, which emits no trailing
 # newline; a plain template: adds one, so every run after Jellyfin has
@@ -243,7 +137,7 @@
   tags:
     - jellyfin
 
-- name: Configure Jellyfin branding (SSO login button)
+- name: Configure Jellyfin branding
   copy:
     content: "{{ lookup('template', 'branding.xml.j2') | rstrip_newlines }}"
     dest: /mnt/services/jellyfin/config/branding.xml
@@ -280,86 +174,11 @@
         {{ jellyfin_user.changed
            or media_group.changed
            or jellyfin_logging_default_json.changed | default(false)
-           or jellyfin_sso_extract.changed | default(false)
+           or jellyfin_sso_removal.changed
            or jellyfin_branding.changed | default(false)
            or jellyfin_network.changed | default(false) }}
   tags:
     - jellyfin
-
-# Provision the SSO OID provider via the plugin's HTTP API now that the
-# service is up. The plugin stores OidConfigs in a custom
-# SerializableDictionary that only round-trips through its own WriteXml,
-# so we let the plugin persist it (POST /sso/OID/Add) rather than seeding
-# the file. Same fingerprint-sentinel + not-qemu_test shape as roles/gitea:
-# the API needs a real Jellyfin admin token (no admin user / token exists
-# on the Lab fixture), and the JSON body is PascalCase to match Jellyfin's
-# null-naming-policy, case-sensitive model binder. Roles is [] (empty =>
-# every authenticated Authelia user may sign in); AdminRoles=[admins] maps
-# the groups claim to a Jellyfin admin. See
-# notes/archive/jellyfin_sso_rollout.md.
-- name: Provision SSO OID provider
-  when: not qemu_test
-  tags:
-    - jellyfin
-  vars:
-    jellyfin_oidc_state:
-      OidEndpoint: "https://auth.{{ authelia_cookie_domain }}"
-      OidClientId: jellyfin
-      OidSecret: "{{ jellyfin_oidc_client_secret }}"
-      Enabled: true
-      EnableAuthorization: true
-      EnableAllFolders: true
-      EnabledFolders: []
-      Roles: []
-      AdminRoles:
-        - admins
-      EnableFolderRoles: false
-      EnableLiveTvRoles: false
-      EnableLiveTv: false
-      EnableLiveTvManagement: false
-      RoleClaim: groups
-      OidScopes:
-        - groups
-    # The fingerprint covers the whole config, including the secret's bytes
-    # via the JSON hash, so a secret rotation or any field change re-POSTs;
-    # the sentinel stores only the hash, never the secret.
-    jellyfin_oidc_desired_fp: "{{ jellyfin_oidc_state | to_json(sort_keys=true) | hash('sha256') }}"
-    jellyfin_oidc_current_fp: "{{ jellyfin_oidc_fp_slurp.content | default('') | b64decode | trim }}"
-  block:
-    - name: Read existing SSO OID provisioning fingerprint
-      slurp:
-        src: /mnt/services/jellyfin/.oidc_authelia.fingerprint
-      register: jellyfin_oidc_fp_slurp
-      # Absence is the expected first-apply state.
-      failed_when: false
-      become: true
-
-    - name: Reconcile changed SSO OID provider state
-      when: jellyfin_oidc_desired_fp != jellyfin_oidc_current_fp
-      block:
-        - name: Provision SSO OID provider via plugin API
-          uri:
-            url: http://localhost:{{ service_ports.jellyfin }}/sso/OID/Add/authelia
-            method: POST
-            headers:
-              Authorization: 'MediaBrowser Token="{{ jellyfin_api_token }}"'
-            body_format: json
-            body: "{{ jellyfin_oidc_state }}"
-            status_code: [ 200, 204 ]
-          register: jellyfin_oidc_post
-          retries: 30
-          delay: 2
-          until: jellyfin_oidc_post.status | default(0) in [200, 204]
-          changed_when: true
-
-        - name: Persist SSO OID provisioning fingerprint  # noqa: require-backup
-          copy:
-            content: "{{ jellyfin_oidc_desired_fp }}\n"
-            dest: /mnt/services/jellyfin/.oidc_authelia.fingerprint
-            owner: jellyfin
-            group: media
-            mode: "0640"
-          become: true
 
 - name: Configure nginx
   import_role:

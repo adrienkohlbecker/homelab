@@ -406,30 +406,15 @@ authelia_oidc_issuer_private_key: !vault |
           33386234326433376539333031303362356262376531346264326462353635353834363639343265
           37373466333464303736303833363235623133303438393764353262363236633230
 
-# Test-fixture OIDC clients cover the standard confidential-client shape and
-# Jellyfin's client_secret_post exception. The client_secret is the
-# pbkdf2-sha512 hash of "changeme" in Authelia's required format.
+# Test-fixture OIDC client covering the standard confidential-client shape.
+# The client_secret is the pbkdf2-sha512 hash of "changeme" in Authelia's
+# required format.
 authelia_oidc_clients:
   - client_id: minio
     client_name: MinIO
     client_secret: '$pbkdf2-sha512$310000$JURoTanVWouRkvJ.Tyml1A$B4DZyqy25cNbFfwFiPMyAdWcuxiELOBAlH0NfQSxB9jgDTQXiyBIMsFY2Z5I3XO5ItLH1pP5C5ujKja71Bqoww'
     redirect_uris:
       - 'https://minio.{{ inventory_hostname }}.{{ domain }}/oauth_callback'
-  - client_id: jellyfin
-    client_name: Jellyfin
-    # Same "changeme" pbkdf2 hash. Jellyfin's SSO provider is provisioned
-    # via the plugin API (POST /sso/OID/Add), gated not qemu_test like
-    # gitea -- the integration fixture has no Jellyfin admin/token and no Authelia,
-    # so no provider is registered there. This row keeps the authelia
-    # _verify's clients list a stable shape.
-    client_secret: '$pbkdf2-sha512$310000$JURoTanVWouRkvJ.Tyml1A$B4DZyqy25cNbFfwFiPMyAdWcuxiELOBAlH0NfQSxB9jgDTQXiyBIMsFY2Z5I3XO5ItLH1pP5C5ujKja71Bqoww'
-    # The SSO plugin's IdentityModel OidcClient authenticates at the token
-    # endpoint with client_secret_post (creds in the body), not Authelia's
-    # default client_secret_basic -- so the client must register post or
-    # Authelia rejects the code exchange.
-    token_endpoint_auth_method: client_secret_post
-    redirect_uris:
-      - 'https://jellyfin.{{ inventory_hostname }}.{{ domain }}/sso/OID/redirect/authelia'
 # Plaintext OIDC client secrets handed to consumer roles.
 # Pairs with the pbkdf2 hash above; rotate both halves together.
 minio_oidc_client_secret: changeme
