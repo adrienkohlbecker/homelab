@@ -28,7 +28,9 @@ audit cannot look clean.
 
 import argparse
 import collections
+import contextlib
 import datetime
+import fcntl
 import itertools
 import json
 import os
@@ -59,7 +61,8 @@ CONTAINER_MEDIA, HOST_MEDIA = "/media/", "/mnt/media/"
 FFPROBE = ["podman", "exec", "jellyfin", "/usr/lib/jellyfin-ffmpeg/ffprobe"]
 # Niced inside the container: podman exec processes descend from conmon, not
 # from this script, so the calling unit's Nice= never reaches them.
-FFMPEG = ["podman", "exec", "jellyfin", "nice", "-n", "19", "/usr/lib/jellyfin-ffmpeg/ffmpeg"]
+NICE_FFMPEG = ["nice", "-n", "19", "/usr/lib/jellyfin-ffmpeg/ffmpeg"]
+FFMPEG = ["podman", "exec", "jellyfin", *NICE_FFMPEG]
 
 # ISO 639-2/T codes some muxers write instead of the /B codes Jellyfin and mkvmerge use.
 LANGUAGE_ALIASES = {
@@ -1525,51 +1528,84 @@ DECODE_MODES = {"tail": ["-sseof", "-30"], "full": []}
 # Per file: a tail decode is seconds of work, so a minutes-long one hangs; a
 # full decode of a long 4K film, niced, can take hours.
 DECODE_TIMEOUT_S = {"tail": 300, "full": 6 * 3600}
-# podman exec's own failures (container stopped, command missing), which say
-# nothing about the file.
+# podman exec's own failures (container stopped, command missing), and
+# timeout(1)'s when it cannot run ffmpeg: they say nothing about the file.
 PODMAN_EXIT_CODES = {125, 126, 127}
+# timeout(1): the time ran out (124), or ffmpeg ignored SIGTERM and was killed (137).
+TIMEOUT_EXIT_CODES = {124, 137}
 
 
 class DecodeUnavailable(RuntimeError):
     """The decode could not run at all, so it says nothing about the file and is not cached."""
 
 
+class DecodeTimeout(RuntimeError):
+    """The decode was still running when its time limit ran out."""
+
+
 Signature = Callable[[str], list[int]]
 
 
 def file_signature(path: str) -> list[int]:
-    """Size and mtime: a changed file is decoded again."""
+    """Device, inode, size, and mtime in ns: a changed or replaced file is decoded again."""
     stat = os.stat(host_path(path))
-    return [stat.st_size, int(stat.st_mtime)]
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
 
 
 def current_result(entry: dict[str, Any] | None, signature: list[int], mode: str) -> bool:
     """True when a cache entry answers `mode` for the file as it is now."""
-    return bool(entry) and entry["signature"] == signature and (mode == "tail" or entry["mode"] == "full")
+    # Entries written before tail decodes existed carry no mode: they were full decodes.
+    return bool(entry) and entry["signature"] == signature and (mode == "tail" or entry.get("mode", "full") == "full")
 
 
 def decode_queue(paths: Iterable[str], cache: dict[str, Any], signature: Signature, mode: str) -> list[str]:
-    """Files without a current result for mode, never-checked ones first."""
-    stale = [path for path in paths if not current_result(cache.get(path), signature(path), mode)]
-    return sorted(stale, key=lambda path: (path in cache, path))
+    """Files without a current result for mode: never-checked ones first, each group newest first.
 
-
-def decode_errors(path: str, mode: str) -> list[str]:
-    """First error lines from decoding the video and audio streams through Jellyfin's ffmpeg.
-
-    Raises DecodeUnavailable when podman could not run ffmpeg. A timeout is
-    reported as the file's error: a decode that hangs is a finding to look at.
+    The signature's last field is the mtime: a recent import is likelier to
+    be a bad release than a file that has played for months.
     """
+    stale = []
+    for path in paths:
+        current = signature(path)
+        if not current_result(cache.get(path), current, mode):
+            stale.append((path in cache, -current[-1], path))
+    return [path for *_, path in sorted(stale)]
+
+
+def container_started() -> str:
+    """When the jellyfin container last started, or "" when podman cannot say."""
+    result = subprocess.run(
+        ["podman", "inspect", "--format", "{{.State.StartedAt}}", "jellyfin"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def decode_errors(path: str, mode: str, limit: float) -> list[str]:
+    """First error lines from decoding the main video and every audio stream through Jellyfin's ffmpeg.
+
+    A stream that decodes to nothing is an error too. timeout(1) runs inside
+    the container, since stopping podman exec would leave ffmpeg running,
+    and raises DecodeTimeout after limit seconds. Raises DecodeUnavailable
+    when podman could not run ffmpeg, or the container restarted meanwhile.
+    """
+    started = container_started()
     command = [
-        *FFMPEG, "-nostdin", "-v", "error", *DECODE_MODES[mode], "-i", path,
-        "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-",
+        "podman", "exec", "jellyfin", "timeout", "-k", "10", f"{limit:.0f}", *NICE_FFMPEG,
+        "-nostdin", "-v", "error", "-abort_on", "empty_output_stream", *DECODE_MODES[mode], "-i", path,
+        # V, not v: attached cover art is a video stream too.
+        "-map", "0:V:0", "-map", "0:a?", "-f", "null", "-",
     ]  # fmt: skip
     try:
-        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=DECODE_TIMEOUT_S[mode])
-    except subprocess.TimeoutExpired:
-        return [f"{mode} decode still running after {DECODE_TIMEOUT_S[mode]} s"]
+        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=limit + 60)
+    except subprocess.TimeoutExpired as error:
+        raise DecodeUnavailable(f"podman exec still running a minute past its {limit:.0f} s limit") from error
     if result.returncode in PODMAN_EXIT_CODES:
         raise DecodeUnavailable(f"podman exec exited {result.returncode}: {result.stderr.strip()[:200]}")
+    if result.returncode and container_started() != started:
+        raise DecodeUnavailable("the jellyfin container restarted during the decode")
+    if result.returncode in TIMEOUT_EXIT_CODES:
+        raise DecodeTimeout(f"{mode} decode still running after {limit:.0f} s")
     errors = [line.strip() for line in result.stderr.splitlines() if line.strip()][:5]
     if result.returncode and not errors:
         errors = [f"ffmpeg exited {result.returncode}"]
@@ -1592,20 +1628,43 @@ def load_decode_cache(path: str) -> dict[str, Any]:
         return {}
 
 
+@contextlib.contextmanager
+def decode_lock(cache_path: str) -> Iterator[None]:
+    """Hold the decode cache's lock, so two runs never write over each other's results."""
+    with open(cache_path + ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("another decode check is running") from None
+        yield
+
+
 def run_decode_check(paths: list[str], cache_path: str, deadline: float, today: str, mode: str) -> int:
     """Decode queued files until the deadline (time.monotonic), saving after each; returns how many ran.
 
-    DecodeUnavailable propagates: every later file would fail the same way.
+    Each decode gets its mode's time limit, cut to what is left of the run:
+    one the run's deadline stopped is not the file's fault, so it is not
+    cached and the run ends. DecodeUnavailable propagates: every later file
+    would fail the same way.
     """
-    cache = load_decode_cache(cache_path)
-    checked = 0
-    for path in decode_queue(paths, cache, file_signature, mode):
-        if time.monotonic() >= deadline:
-            break
-        signature = file_signature(path)
-        cache[path] = {"signature": signature, "mode": mode, "errors": decode_errors(path, mode), "checked": today}
-        save_json_atomic(cache_path, cache)
-        checked += 1
+    with decode_lock(cache_path):
+        cache = load_decode_cache(cache_path)
+        checked = 0
+        for path in decode_queue(paths, cache, file_signature, mode):
+            limit = min(DECODE_TIMEOUT_S[mode], deadline - time.monotonic())
+            if limit <= 0:
+                break
+            signature = file_signature(path)
+            try:
+                errors = decode_errors(path, mode, limit)
+            except DecodeTimeout as timeout:
+                if limit < DECODE_TIMEOUT_S[mode]:
+                    print(f"Decode check: stopped at the deadline in {path}; give it more minutes")
+                    break
+                errors = [str(timeout)]
+            cache[path] = {"signature": signature, "mode": mode, "errors": errors, "checked": today}
+            save_json_atomic(cache_path, cache)
+            checked += 1
     return checked
 
 

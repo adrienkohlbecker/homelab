@@ -313,12 +313,18 @@ def entry(signature: list[int], mode: str, *errors: str) -> dict[str, Any]:
 
 
 def test_decode_queue_puts_unchecked_files_first_and_skips_current_ones() -> None:
-    cache = {"/b.mkv": entry([1, 1], "tail"), "/c.mkv": entry([9, 9], "full"), "/d.mkv": entry([4, 4], "full")}
-    signatures = {"/a.mkv": [5, 5], "/b.mkv": [1, 1], "/c.mkv": [2, 2], "/d.mkv": [4, 4]}
-    paths = ["/d.mkv", "/c.mkv", "/b.mkv", "/a.mkv"]
-    assert audit.decode_queue(paths, cache, signatures.__getitem__, "tail") == ["/a.mkv", "/c.mkv"]
+    cache = {
+        "/b.mkv": entry([1, 1], "tail"), "/c.mkv": entry([9, 9], "full"), "/d.mkv": entry([4, 4], "full"),
+        "/e.mkv": {"signature": [6, 6], "errors": [], "checked": "2024-01-01"},  # written before modes existed
+    }  # fmt: skip
+    signatures = {"/a.mkv": [5, 5], "/b.mkv": [1, 1], "/c.mkv": [2, 2], "/d.mkv": [4, 4], "/e.mkv": [6, 6]}
+    signatures["/new.mkv"] = [7, 8]  # the most recent mtime
+    paths = ["/d.mkv", "/c.mkv", "/b.mkv", "/a.mkv", "/e.mkv", "/new.mkv"]
+    assert audit.decode_queue(paths, cache, signatures.__getitem__, "tail") == ["/new.mkv", "/a.mkv", "/c.mkv"]
     # A tail result does not answer for a full decode; a full one answers for both.
-    assert audit.decode_queue(paths, cache, signatures.__getitem__, "full") == ["/a.mkv", "/b.mkv", "/c.mkv"]
+    assert audit.decode_queue(paths, cache, signatures.__getitem__, "full") == [
+        "/new.mkv", "/a.mkv", "/c.mkv", "/b.mkv",
+    ]  # fmt: skip
 
 
 def test_decode_cache_round_trip_and_findings(tmp_path: Path) -> None:
@@ -339,30 +345,54 @@ def test_decode_cache_round_trip_and_findings(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.iterdir()] == ["decode.json"]
 
 
-def test_decode_errors_keeps_podman_failures_out_of_the_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(returncode: int, stderr: str = "") -> None:
-        result = subprocess.CompletedProcess([], returncode, "", stderr)
-        monkeypatch.setattr(audit.subprocess, "run", lambda *_args, **_kwargs: result)
+def fake_podman(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str = "", restarts: bool = False
+) -> list[list[str]]:
+    """Fake podman: inspect answers a start time (a new one after each decode when restarts), exec ffmpeg's result."""
+    commands: list[list[str]] = []
 
-    run(0)
-    assert audit.decode_errors("/media/a.mkv", "tail") == []
-    run(1, "[h264] error while decoding MB 3 4\n")
-    assert audit.decode_errors("/media/a.mkv", "tail") == ["[h264] error while decoding MB 3 4"]
-    run(125, "Error: no container with name or ID jellyfin\n")
+    def run(command: list[str], **_kwargs: Any) -> Any:
+        commands.append(command)
+        if command[1] == "inspect":
+            decodes = sum(c[1] == "exec" for c in commands)
+            return subprocess.CompletedProcess(command, 0, f"start{decodes if restarts else 0}\n", "")
+        return subprocess.CompletedProcess(command, returncode, "", stderr)
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+    return commands
+
+
+def test_decode_errors_runs_a_bounded_decode_in_the_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands = fake_podman(monkeypatch, 0)
+    assert audit.decode_errors("/media/a.mkv", "tail", 300) == []
+    decode = next(c for c in commands if c[1] == "exec")
+    assert decode[:7] == ["podman", "exec", "jellyfin", "timeout", "-k", "10", "300"]
+    assert decode[decode.index("-abort_on") + 1] == "empty_output_stream"
+    assert "0:V:0" in decode
+
+
+def test_decode_errors_keeps_podman_failures_out_of_the_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_podman(monkeypatch, 1, "[h264] error while decoding MB 3 4\n")
+    assert audit.decode_errors("/media/a.mkv", "tail", 300) == ["[h264] error while decoding MB 3 4"]
+    fake_podman(monkeypatch, 234, "[aost#0:1/ac3] Empty output stream\n")
+    assert audit.decode_errors("/media/a.mkv", "tail", 300) == ["[aost#0:1/ac3] Empty output stream"]
+    fake_podman(monkeypatch, 125, "Error: no container with name or ID jellyfin\n")
     with pytest.raises(audit.DecodeUnavailable, match="podman exec exited 125"):
-        audit.decode_errors("/media/a.mkv", "tail")
+        audit.decode_errors("/media/a.mkv", "tail", 300)
+    # A restart kills the decode: that is not the file's error.
+    fake_podman(monkeypatch, 137, restarts=True)
+    with pytest.raises(audit.DecodeUnavailable, match="restarted"):
+        audit.decode_errors("/media/a.mkv", "tail", 300)
 
 
 def test_decode_errors_reports_a_hung_decode(monkeypatch: pytest.MonkeyPatch) -> None:
-    def hang(*_args: Any, **kwargs: Any) -> None:
-        raise subprocess.TimeoutExpired("ffmpeg", kwargs["timeout"])
-
-    monkeypatch.setattr(audit.subprocess, "run", hang)
-    assert audit.decode_errors("/media/a.mkv", "tail") == ["tail decode still running after 300 s"]
+    fake_podman(monkeypatch, 124)
+    with pytest.raises(audit.DecodeTimeout, match="tail decode still running after 300 s"):
+        audit.decode_errors("/media/a.mkv", "tail", 300)
 
 
 def test_run_decode_check_caches_nothing_when_podman_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def unavailable(_path: str, _mode: str) -> list[str]:
+    def unavailable(_path: str, _mode: str, _limit: float) -> list[str]:
         raise audit.DecodeUnavailable("podman exec exited 125")
 
     monkeypatch.setattr(audit, "file_signature", lambda _path: [1, 1])
@@ -371,6 +401,32 @@ def test_run_decode_check_caches_nothing_when_podman_fails(tmp_path: Path, monke
     with pytest.raises(audit.DecodeUnavailable):
         audit.run_decode_check(["/a.mkv"], str(cache), float("inf"), "2026-12-16", "tail")
     assert not cache.exists()
+
+
+def test_run_decode_check_caches_only_the_files_own_timeouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    limits: list[float] = []
+
+    def hang(_path: str, mode: str, limit: float) -> list[str]:
+        limits.append(limit)
+        raise audit.DecodeTimeout(f"{mode} decode still running after {limit:.0f} s")
+
+    monkeypatch.setattr(audit, "file_signature", lambda _path: [1, 1])
+    monkeypatch.setattr(audit, "decode_errors", hang)
+    cache = tmp_path / "decode.json"
+    assert audit.run_decode_check(["/a.mkv", "/b.mkv"], str(cache), float("inf"), "2026-12-16", "tail") == 2
+    assert audit.load_decode_cache(str(cache))["/a.mkv"]["errors"] == ["tail decode still running after 300 s"]
+    # With 60 s left the limit is the deadline's: the timeout says nothing about the file.
+    cache.unlink()
+    monkeypatch.setattr(audit.time, "monotonic", lambda: 0.0)
+    assert audit.run_decode_check(["/a.mkv", "/b.mkv"], str(cache), 60.0, "2026-12-16", "tail") == 0
+    assert limits[-1] == 60.0
+    assert not cache.exists()
+
+
+def test_run_decode_check_runs_one_at_a_time(tmp_path: Path) -> None:
+    cache = str(tmp_path / "decode.json")
+    with audit.decode_lock(cache), pytest.raises(RuntimeError, match="another decode check is running"):
+        audit.run_decode_check([], cache, float("inf"), "2026-12-16", "tail")
 
 
 def test_session_findings_report_transcode_reasons() -> None:
