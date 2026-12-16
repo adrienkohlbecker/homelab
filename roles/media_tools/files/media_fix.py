@@ -1243,7 +1243,8 @@ def cmd_users(args: argparse.Namespace) -> None:
         before = {key: current.get(key) for key in PLAYBACK_SETTINGS}
         print(f"{user['Name']}: {before} -> {PLAYBACK_SETTINGS}")
         if args.apply:
-            audit.jellyfin_request(config, f"/Users/{user['Id']}/Configuration", "POST", current | PLAYBACK_SETTINGS)
+            body = current | PLAYBACK_SETTINGS
+            audit.jellyfin_request(config, f"/Users/Configuration?userId={user['Id']}", "POST", body)
     print(f"{changed} users {'changed' if args.apply else 'to change (rerun with --apply)'}")
 
 

@@ -678,7 +678,7 @@ def test_cmd_users_sets_playback_settings_only_with_apply(monkeypatch: pytest.Mo
     assert [c for c in calls if c[1] != "GET"] == []
     fix.cmd_users(argparse.Namespace(apply=True))
     assert [c for c in calls if c[1] != "GET"] == [
-        ("/Users/b/Configuration", "POST",
+        ("/Users/Configuration?userId=b", "POST",
          {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False, "SubtitleMode": "Always",
           "SubtitleLanguagePreference": "eng"}),
     ]  # fmt: skip
