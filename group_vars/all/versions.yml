@@ -48,7 +48,7 @@ mosquitto_image:     docker.io/eclipse-mosquitto:2.0.21  # 2025-03-06
 nexus_image:         docker.io/sonatype/nexus3:3.91.1  # 2026-04-18
 profilarr_image:     docker.io/santiagosayshey/profilarr:v1.1.5  # 2026-06-23
 radarr_image:        docker.io/linuxserver/radarr:7.0.3  # 2026-11-16
-redis_image:         docker.io/redis:8.10.2  # 2026-09-17
+redis_image:         docker.io/redis:8.10.5  # 2026-12-08
 sabnzbd_image:       docker.io/linuxserver/sabnzbd:5.2.0  # 2026-12-14
 seerr_image:         ghcr.io/seerr-team/seerr:v3.5.2  # 2026-11-12
 
