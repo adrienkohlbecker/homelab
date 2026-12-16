@@ -374,12 +374,6 @@ def sql_params(keep_subs: list[str]) -> dict[str, str]:
     return {"keep_subs": json.dumps(sorted(keep))}
 
 
-def run_sql_checks(conn: sqlite3.Connection, keep_subs: list[str]) -> Iterator[tuple[str, str, list[str]]]:
-    params = sql_params(keep_subs)
-    for key, title, query in SQL_CHECKS:
-        yield key, title, [row[0] for row in conn.execute(query, params)]
-
-
 def library_summary(conn: sqlite3.Connection) -> str:
     count, movies, episodes, size = conn.execute(
         "select count(*), sum(Type like '%.Movie'), sum(Type like '%.Episode'), coalesce(sum(Size), 0) from items"

@@ -5,7 +5,7 @@ import json
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from conftest import load_repo_module
@@ -119,7 +119,10 @@ def library(tmp_path: Path) -> sqlite3.Connection:
 
 
 def findings(conn: sqlite3.Connection) -> dict[str, list[str]]:
-    return {key: lines for key, _title, lines in audit.run_sql_checks(conn, ["eng", "fre"])}
+    """The SQL sections' lines, run as the report runs them."""
+    ctx = audit.Context(conn, argparse.Namespace(subtitle_languages="eng,fre"), cast(Any, {}))
+    sql_keys = {key for key, _title, _query in audit.SQL_CHECKS}
+    return {check.key: check.run(ctx) for check in audit.CHECKS if check.key in sql_keys}
 
 
 HDR10_TAGS = {"ColorTransfer": "smpte2084", "ColorPrimaries": "bt2020", "ColorSpace": "bt2020nc"}
