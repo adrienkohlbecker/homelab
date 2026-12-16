@@ -808,6 +808,40 @@ def test_cmd_drop_english_subs_reports_what_it_could_not_remove(
     assert french_library["sidecar"].exists()  # refused before anything moved
 
 
+def test_english_sidecars_leave_shared_and_outside_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
+    (tmp_path / "Film").mkdir()
+    for name in ("film.idx", "film.sub", "film.en.srt"):
+        (tmp_path / "Film" / name).write_text("x")
+    film = item(
+        "/media/Film/film.mkv", "fre",
+        stream("sub:eng", path="/media/Film/film.idx"), stream("sub:fre", path="/media/Film/film.idx"),
+        stream("sub:eng", path="/media/Film/film.en.srt"), stream("sub:eng", path="/media/Film/film.en.srt"),
+        stream("sub:eng", path="/config/metadata/film.en.srt"),
+    )  # fmt: skip
+    files, notes = fix.english_sidecars(film)
+    assert files == [tmp_path / "Film/film.en.srt"]
+    assert notes == [
+        "/config/metadata/film.en.srt is outside the media root; left alone",
+        "film.idx also holds fre subtitles; left alone",
+    ]
+    vobsub = item("/media/Film/film.mkv", "fre", stream("sub:eng", path="/media/Film/film.idx"))
+    assert fix.english_sidecars(vobsub) == ([tmp_path / "Film/film.idx", tmp_path / "Film/film.sub"], [])
+
+
+def test_cmd_drop_english_subs_reruns_before_a_rescan(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    french_library["events"].clear()
+    french_library["tracks"].pop()  # the remux removed the embedded track; Jellyfin still lists both
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    out = capsys.readouterr().out
+    assert "e1.en.srt already moved" in out
+    assert "0 items changed, 1 skipped, 0 failed" in out
+    assert [e for e in french_library["events"] if e[0] != "bazarr"] == []
+
+
 def test_cmd_drop_english_subs_needs_the_bazarr_profile(french_library: dict[str, Any]) -> None:
     args = drop_args(apply=True)
     args.bazarr_profile = "Français"

@@ -1081,6 +1081,34 @@ def backup_tracks(source: Path, targets: list[tuple[int, Path]], identity: FileI
     return [path for _n, path in targets]
 
 
+def english_sidecars(item: audit.PolicyItem) -> tuple[list[Path], list[str]]:
+    """The host paths of an item's English sidecar files to move, and notes on those left.
+
+    Jellyfin can read several streams from one file (a VobSub .idx with
+    French and English), so a file goes only when all its streams are
+    English; a VobSub's .sub goes with its .idx. Sidecars outside the media
+    root (Jellyfin's own metadata folder) are not the library's to move.
+    """
+    languages: dict[str, set[str]] = collections.defaultdict(set)
+    for stream in item.streams:
+        if stream.kind == 2 and stream.external:
+            languages[stream.path].add(stream.language)
+    files, notes = [], []
+    for path, found in sorted(languages.items()):
+        host = Path(audit.host_path(path))
+        if "eng" not in found:
+            continue
+        if found != {"eng"}:
+            notes.append(f"{host.name} also holds {', '.join(sorted(found - {'eng'}))} subtitles; left alone")
+        elif not host.is_relative_to(audit.HOST_MEDIA) or ".." in host.parts:
+            notes.append(f"{path} is outside the media root; left alone")
+        else:
+            files.append(host)
+            if host.suffix.lower() == ".idx" and host.with_suffix(".sub").exists():
+                files.append(host.with_suffix(".sub"))
+    return files, notes
+
+
 def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> str:
     """Remove an item's English subtitles: "changed", "partial" (some left, noted), or "unchanged".
 
@@ -1095,18 +1123,23 @@ def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> str:
     info = json.loads(mkv("mkvmerge", "-J", str(source)))
     if not french_main_audio(info):
         raise Skip("the file has no French audio track now (media_fix rescan, then rerun)")
-    english = audit.english_subtitles(item)
-    notes, ids, backups = [], [], []
+    sidecars, notes = english_sidecars(item)
+    ids, backups = [], []
     # Everything that can refuse the embedded removal runs before a sidecar moves.
-    if any(not s.external for s in english):
+    if any(not s.external for s in audit.english_subtitles(item)):
         if info["container"]["type"] != "Matroska":
             notes.append(f"embedded English left: {info['container']['type']}, not Matroska (media_fix remux first)")
         else:
             ids = english_track_ids(info)
             backups = track_backups(source, info, ids)
-    for stream in english:
-        if stream.external:
-            print("    " + archive_sidecar(Path(audit.host_path(stream.path)), SUBTITLE_BACKUPS, args.apply))
+    moved = 0
+    for sidecar in sidecars:
+        if not sidecar.exists() and not sidecar.is_symlink():
+            # Moved by an earlier run: Jellyfin lists it until its next scan.
+            print(f"    {sidecar.name} already moved")
+            continue
+        print("    " + archive_sidecar(sidecar, SUBTITLE_BACKUPS, args.apply))
+        moved += 1
     for note in notes:
         print(f"    {note}")
     if ids:
@@ -1115,8 +1148,9 @@ def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> str:
             print(f"    tracks {','.join(map(str, ids))} saved as {', '.join(p.name for p in saved)}")
         print("    ", end="")
         remux_one(item.path, None, None, args.allow_packet_delta, args.apply, args.allow_warnings, ids, identity)
-    changed = bool(ids) or any(s.external for s in english)
-    return ("partial" if notes else "changed") if changed else "unchanged"
+    if not (ids or moved):
+        return "unchanged"
+    return "partial" if notes else "changed"
 
 
 def cmd_drop_english_subs(args: argparse.Namespace) -> None:
@@ -1153,7 +1187,7 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
         except Skip as reason:
             print(f"    skipped: {reason}")
             outcomes["skipped"] += 1
-        except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"    failed: {error}")
             outcomes["failed"] += 1
     verb = "changed" if args.apply else "to change (rerun with --apply)"
