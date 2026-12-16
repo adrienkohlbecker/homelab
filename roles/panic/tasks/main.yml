@@ -38,3 +38,17 @@
   become: true
   tags:
     - panic
+
+# Extra kernel arguments for chasing memory corruption on one host, such as
+# slab_debug. They take effect at the next reboot; an empty value removes the
+# fragment.
+- name: Set panic debugging kernel arguments
+  import_role:
+    name: boot
+    tasks_from: cmdline
+  vars:
+    boot_cmdline_args:
+      name: panic_debug
+      contents: "{{ panic_kernel_args }}"
+  tags:
+    - panic

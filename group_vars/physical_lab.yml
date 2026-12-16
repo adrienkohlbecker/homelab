@@ -15,6 +15,13 @@ swap_zram_size: 8G
 
 podman_operator_prune_enabled: true
 
+# Lab's 2026-12 kernel oopses got an object from the 40-byte slab cache that
+# fsnotify_inode_mark_connector shares with mm_slot, ext4_system_zone and
+# bio_crypt_ctx. Debugging these caches unmerges them, and red-zoning and
+# poisoning catch a corrupting write at free or alloc time. Remove once the
+# cause is settled.
+panic_kernel_args: slab_debug=FZP,fsnotify_inode_mark_connector,mm_slot,ext4_system_zone,bio_crypt_ctx
+
 # Home Assistant's recorder dataset (roles/services).
 services_sqlite_enabled: true
 

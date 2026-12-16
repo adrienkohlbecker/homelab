@@ -1,0 +1,3 @@
+# Kernel command-line arguments for debugging kernel memory corruption; see
+# tasks/main.yml.
+panic_kernel_args: ''
