@@ -81,14 +81,14 @@ fan2go_artifacts:
 
 # Official TUI for fan2go. Connects to the daemon's HTTP API over
 # loopback (api: enabled: true required in the per-host fan2go.yaml).
-fan2go_tui_version: "0.4.0"  # 2026-05-22
+fan2go_tui_version: "0.6.0"  # 2026-12-15
 fan2go_tui_artifacts:
   x86_64:
     url: "https://github.com/markusressel/fan2go-tui/releases/download/{{ fan2go_tui_version }}/fan2go-tui-linux-amd64"
-    sha256: "f02efe171517285c911f79a9c84b0e1369930a0c3e4f9f423698f79bf0ac86b5"
+    sha256: "7e3168c340746ee47fe33aa75cec5b441667735d5276e4ab7c7aaa306d470f5d"
   aarch64:
     url: "https://github.com/markusressel/fan2go-tui/releases/download/{{ fan2go_tui_version }}/fan2go-tui-linux-arm64"
-    sha256: "ac8e853eedc36807680efb1396a04145262c0c1a3d37ae5c1830c1d68655d5be"
+    sha256: "432ab5777d9ac426651170f9e7a2155145fdd2f7caf981112987a9141781c0fe"
 
 # Gitea: single static Go binary installed to /usr/local/bin.
 gitea_version: "1.26.1"  # 2026-04-24
