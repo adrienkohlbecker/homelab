@@ -54,7 +54,6 @@ before it replaces the source.
 """
 
 import argparse
-import codecs
 import collections
 import fcntl
 import itertools
@@ -651,11 +650,6 @@ def cmd_dovi(args: argparse.Namespace) -> None:
 # --- subtitles ----------------------------------------------------------------
 
 SUBTITLE_BACKUPS = Path("/var/lib/media_audit/subtitle_backups")
-# UTF-32 first: its little-endian BOM starts with UTF-16's.
-BOMS = [
-    (codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
-    (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"),
-]  # fmt: skip
 # Windows Western (cp1252) is the usual legacy encoding of French and English
 # subtitles; in another language it decodes without error but to mojibake.
 CP1252_LANGUAGES = {"fr", "fre", "fra", "french", "en", "eng", "english"}
@@ -669,14 +663,9 @@ def subtitle_encoding(data: bytes, tokens: list[str], explicit: str | None) -> s
     in every other byte, UTF-16 without one; then --encoding; then cp1252
     for a French or English sidecar.
     """
-    bom = next((encoding for mark, encoding in BOMS if data.startswith(mark)), None)
-    if bom:
-        return bom
-    sample = data[: len(data) // 2 * 2]
-    if sample and sample[1::2].count(0) > len(sample) // 4:
-        return "utf-16-le"
-    if sample and sample[0::2].count(0) > len(sample) // 4:
-        return "utf-16-be"
+    unicode = audit.unicode_encoding(data)
+    if unicode:
+        return unicode
     if explicit:
         return explicit
     return "cp1252" if set(tokens) & CP1252_LANGUAGES else None
@@ -784,7 +773,8 @@ def cmd_hi(args: argparse.Namespace) -> None:
 
 def cmd_replace_hi(args: argparse.Namespace) -> None:
     base = audit.load_config()["bazarr"]
-    searches = audit.hi_only_subtitles(base, args.languages.split(","))
+    french = audit.french_paths(audit.policy_items(audit.connect(audit.JELLYFIN_DB)))
+    searches = audit.hi_only_subtitles(base, args.languages.split(","), french)
     for item, language in searches:
         print(f"{'searching' if args.apply else 'would search'} {language} for {item.label}")
         if args.apply:
@@ -811,11 +801,16 @@ def cmd_redownload_subs(args: argparse.Namespace) -> None:
         for rel, problem in audit.subtitle_timing(audit.HOST_MEDIA, runtimes)
     }
     downloads = audit.latest_downloads(audit.bazarr_history(base))
+    french = audit.french_paths(audit.policy_items(audit.connect(audit.JELLYFIN_DB)))
     found = 0
     for item in audit.bazarr_items(base):
         for subtitle in item.subtitles:
             path = subtitle.get("path")
             if path not in targets:
+                continue
+            if subtitle["code2"] == "en" and item.path in french:
+                # Searching would bring English back to French audio.
+                print(f"skipped {path} ({targets.pop(path)}): English on French audio; media_fix drop_english_subs")
                 continue
             found += 1
             download = downloads.get(path)
@@ -827,6 +822,8 @@ def cmd_redownload_subs(args: argparse.Namespace) -> None:
                   f" ({targets.pop(path)}): {how} and search")  # fmt: skip
             if not args.apply:
                 continue
+            # Bazarr deletes the file either way; a wrong timing diagnosis must stay recoverable.
+            print(f"    saved as {copy_to_backups(Path(audit.host_path(path)), SUBTITLE_BACKUPS)}")
             if download:
                 # Bazarr deletes the file and searches the item's missing languages before it answers.
                 body = item.ids | {
@@ -1022,16 +1019,22 @@ def english_track_ids(info: dict[str, Any]) -> list[int]:
 
 def archive_sidecar(path: Path, backup_root: Path, apply: bool) -> str:
     """Move a sidecar subtitle under backup_root, at its path below the media root."""
-    rel = str(path.relative_to(audit.HOST_MEDIA)).lstrip("/")
     if not apply:
         return f"would move {path.name} to {backup_root}"
     identity = regular_file(path)
-    backup = versioned_backup(backup_root / rel)
     # The backups live on another dataset: copy, then remove the source only if it did not change meanwhile.
-    shutil.copy2(path, backup)
+    backup = copy_to_backups(path, backup_root)
     check_unchanged(path, identity)
     path.unlink()
     return f"moved {path.name} to {backup}"
+
+
+def copy_to_backups(path: Path, backup_root: Path) -> Path:
+    """Copy a media file under backup_root, at its path below the media root; returns the copy."""
+    regular_file(path)
+    backup = versioned_backup(backup_root / path.relative_to(audit.HOST_MEDIA))
+    shutil.copy2(path, backup)
+    return backup
 
 
 class Skip(Exception):

@@ -641,9 +641,12 @@ def test_subtitle_timing_matches_sidecars_to_their_video(tmp_path: Path) -> None
     (show / "e1.en.forced.srt").write_text(late)
     (show / "e2.fr.srt").write_text("1\n00:40:00,000 --> 00:40:02,000\nOk\n")
     (show / "orphan.en.srt").write_text(late)
+    (show / "e1.de.foreign.srt").write_text(late)  # covers only some lines, like a forced one
+    (show / "e1.it.srt").write_bytes(late.encode("utf-16-le"))  # no BOM: read as UTF-16, not mojibake
     runtimes = {str(show / "e1.mkv"): 2400.0, str(show / "e2.mkv"): 2600.0}
     assert audit.subtitle_timing(str(tmp_path), runtimes) == [
-        ("TV/Show/e1.en.srt", "last cue at 50.0 min, video 40.0 min")
+        ("TV/Show/e1.en.srt", "last cue at 50.0 min, video 40.0 min"),
+        ("TV/Show/e1.it.srt", "last cue at 50.0 min, video 40.0 min"),
     ]
 
 

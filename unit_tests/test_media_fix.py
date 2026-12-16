@@ -497,6 +497,13 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "http://bazarr/api"})
     monkeypatch.setattr(audit, "bazarr_request", bazarr)
+    monkeypatch.setattr(audit, "connect", lambda path: None)
+    # A French episode: its English subtitles are not searched for.
+    french = item("/media/TV/Show/e4.mkv", "fre")
+    monkeypatch.setattr(audit, "policy_items", lambda conn: iter([french]))
+    replies["/episodes?seriesid[]=7"]["data"].append(
+        {"sonarrEpisodeId": 72, "season": 1, "episode": 4, "path": french.path, "subtitles": [sub("en", hi=True)]}
+    )
     fix.cmd_replace_hi(argparse.Namespace(languages="en,fr", apply=False))
     assert [c for c in calls if c[1] != "GET"] == []
     calls.clear()
@@ -509,9 +516,17 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
 
 
 def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    item = audit.BazarrItem(
+    show = tmp_path / "TV/Show"
+    show.mkdir(parents=True)
+    for name in ("e1.fr.srt", "e1.en.hi.srt", "e1.de.srt", "e2.en.srt"):
+        (show / name).write_text(name)
+    french = audit.BazarrItem(
+        "Show S01E02", "/episodes", {"seriesid": 7, "episodeid": 71},
+        [sub("en", path="/media/TV/Show/e2.en.srt")], "/media/TV/Show/e2.mkv",
+    )  # fmt: skip
+    bazarr_item = audit.BazarrItem(
         "Show S01E01",
         "/episodes",
         {"seriesid": 7, "episodeid": 70},
@@ -525,11 +540,16 @@ def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
     calls: list[tuple[str, str, Any]] = []
     monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "http://bazarr/api"})
     monkeypatch.setattr(audit, "connect", lambda path: None)
+    monkeypatch.setattr(audit, "policy_items", lambda conn: iter([item("/media/TV/Show/e2.mkv", "fre")]))
     monkeypatch.setattr(audit, "video_runtimes", lambda conn: {})
-    timing = [("TV/Show/e1.fr.srt", "late"), ("TV/Show/e1.en.hi.srt", "early"), ("TV/Gone/e9.fr.srt", "late")]
+    monkeypatch.setattr(fix, "SUBTITLE_BACKUPS", tmp_path / "backups")
+    timing = [
+        ("TV/Show/e1.fr.srt", "late"), ("TV/Show/e1.en.hi.srt", "early"), ("TV/Gone/e9.fr.srt", "late"),
+        ("TV/Show/e2.en.srt", "late"),
+    ]  # fmt: skip
     monkeypatch.setattr(audit, "subtitle_timing", lambda root, runtimes: timing)
     monkeypatch.setattr(audit, "bazarr_history", lambda base: [downloaded])
-    monkeypatch.setattr(audit, "bazarr_items", lambda base: iter([item]))
+    monkeypatch.setattr(audit, "bazarr_items", lambda base: iter([bazarr_item, french]))
     monkeypatch.setattr(
         audit,
         "bazarr_request",
@@ -538,7 +558,9 @@ def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
 
     fix.cmd_redownload_subs(argparse.Namespace(apply=False))
     assert calls == []
-    assert "skipped /media/TV/Gone/e9.fr.srt: not indexed by Bazarr" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "skipped /media/TV/Gone/e9.fr.srt: not indexed by Bazarr" in out
+    assert "skipped /media/TV/Show/e2.en.srt (late): English on French audio" in out
     fix.cmd_redownload_subs(argparse.Namespace(apply=True))
     ids = {"seriesid": 7, "episodeid": 70}
     assert calls == [
@@ -548,6 +570,8 @@ def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
          ids | {"language": "en", "forced": "False", "hi": "True", "path": "/media/TV/Show/e1.en.hi.srt"}),
         ("/episodes/subtitles", "PATCH", ids | {"language": "en", "forced": "False", "hi": "False"}),
     ]  # fmt: skip
+    # Each file Bazarr deletes was saved first.
+    assert sorted(p.name for p in (tmp_path / "backups/TV/Show").iterdir()) == ["e1.en.hi.srt", "e1.fr.srt"]
 
 
 @pytest.fixture

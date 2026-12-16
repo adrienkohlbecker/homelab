@@ -27,6 +27,7 @@ audit cannot look clean.
 """
 
 import argparse
+import codecs
 import collections
 import contextlib
 import datetime
@@ -855,6 +856,7 @@ class BazarrItem(NamedTuple):
     endpoint: str  # "/episodes" or "/movies": prefix of the subtitles and blacklist API paths
     ids: dict[str, int]  # the item's id fields in those API calls
     subtitles: list[dict[str, Any]]
+    path: str = ""  # the video's container path
 
 
 def bazarr_request(base: str, path: str, method: str = "GET", body: Any = None, timeout: float = 60) -> Any:
@@ -911,9 +913,12 @@ def bazarr_items(base: str) -> Iterator[BazarrItem]:
                 "/episodes",
                 {"seriesid": series["sonarrSeriesId"], "episodeid": episode["sonarrEpisodeId"]},
                 episode["subtitles"],
+                episode.get("path") or "",
             )
     for movie in bazarr_request(base, "/movies?start=0&length=-1")["data"]:
-        yield BazarrItem(movie["title"], "/movies", {"radarrid": movie["radarrId"]}, movie["subtitles"])
+        yield BazarrItem(
+            movie["title"], "/movies", {"radarrid": movie["radarrId"]}, movie["subtitles"], movie.get("path") or ""
+        )
 
 
 def bazarr_history(base: str) -> list[dict[str, Any]]:
@@ -925,12 +930,24 @@ def bazarr_history(base: str) -> list[dict[str, Any]]:
     ]
 
 
-def hi_only_subtitles(base: str, languages: list[str]) -> list[tuple[BazarrItem, str]]:
-    """(item, language) pairs whose only subtitles in that language are hearing-impaired."""
+def hi_only_subtitles(base: str, languages: list[str], french: set[str]) -> list[tuple[BazarrItem, str]]:
+    """(item, language) pairs whose only subtitles in that language are hearing-impaired.
+
+    English is skipped on the items in french (container paths of items
+    playing French audio): the household wants no English there at all.
+    """
     stripped = stripped_hi_paths(bazarr_history(base))
     return [
-        (item, lang) for item in bazarr_items(base) for lang in hi_only_languages(item.subtitles, languages, stripped)
+        (item, lang)
+        for item in bazarr_items(base)
+        for lang in hi_only_languages(item.subtitles, languages, stripped)
+        if not (lang == "en" and item.path in french)
     ]
+
+
+def french_paths(items: Iterable[PolicyItem]) -> set[str]:
+    """Container paths of the items whose played audio is French."""
+    return {item.path for item in items if plays_french(item)}
 
 
 class BazarrTitle(NamedTuple):
@@ -1431,6 +1448,26 @@ def orphan_trickplay(root: str) -> list[str]:
 TEXT_SUBTITLES = {".srt", ".ass", ".ssa", ".vtt"}
 
 
+# UTF-32 first: its little-endian BOM starts with UTF-16's.
+BOMS = [
+    (codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"),
+]  # fmt: skip
+
+
+def unicode_encoding(data: bytes) -> str | None:
+    """The UTF-16/32 encoding of a text file's start, by its byte order mark or, without one, its NULs."""
+    bom = next((encoding for mark, encoding in BOMS if data.startswith(mark)), None)
+    if bom:
+        return bom
+    sample = data[: len(data) // 2 * 2]
+    if sample and sample[1::2].count(0) > len(sample) // 4:
+        return "utf-16-le"
+    if sample and sample[0::2].count(0) > len(sample) // 4:
+        return "utf-16-be"
+    return None
+
+
 def is_utf8(data: bytes) -> bool:
     """True for UTF-8, with or without a BOM (the BOM is itself valid UTF-8).
 
@@ -1616,16 +1653,17 @@ def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[tuple[str, st
     """Sidecar subtitles (path relative to root, problem) whose cues do not fit their video's runtime.
 
     runtimes maps host video paths to seconds (see sidecar_subtitles for the
-    matching); forced sidecars only cover some lines.
+    matching); forced and foreign sidecars only cover some lines.
     """
     found = []
     for path, video in sidecar_subtitles(runtimes):
-        if "forced" in os.path.basename(path).lower().split(".")[-3:]:
+        if {"forced", "foreign"} & set(sidecar_tokens(path, video)):
             continue
         with open(path, "rb") as f:
-            problem = timing_problem(
-                cue_times(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower()), runtimes[video]
-            )
+            data = f.read()
+        # A legacy 8-bit encoding read as UTF-8 keeps its ASCII timestamps.
+        text = data.decode(unicode_encoding(data) or "utf-8-sig", "replace")
+        problem = timing_problem(cue_times(text, Path(path).suffix.lower()), runtimes[video])
         if problem:
             found.append((os.path.relpath(path, root), problem))
     return sorted(found)
@@ -2139,7 +2177,10 @@ CHECKS: list[Check] = [
           lambda ctx: [f"{path} -- {problem}" for path, problem in subtitle_timing(HOST_MEDIA, video_runtimes(ctx.conn))]),
     Check("hi_only", "Languages whose only subtitles are hearing-impaired, including HI downloads Bazarr's"
                      " remove_HI saved under a normal name (media_fix replace_hi searches for normal ones)",
-          lambda ctx: [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(ctx.config["bazarr"], BAZARR_LANGUAGES)]),
+          lambda ctx: [
+              f"{item.label}: {lang}"
+              for item, lang in hi_only_subtitles(ctx.config["bazarr"], BAZARR_LANGUAGES, french_paths(ctx.policy_items))
+          ]),
     Check("bazarr_profile", "Bazarr language profile disagrees with the audio a title plays: French titles want"
                             " a French-only profile, others English and French",
           lambda ctx: bazarr_profile_findings(
