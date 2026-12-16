@@ -200,9 +200,9 @@
   register: _nexus_admin_password
   become: true
 
-# Nexus consumes the per-blobstore reconciliation file as durable state. Accept
-# the EULA in this disposable VM, upload one object, and prove the dated file
-# grows so replacing this appender with a console stream cannot regress again.
+# Accept the EULA in this disposable VM, then round-trip one object through
+# the vhost into the default blob store on its scratch bind mount. Since 3.99
+# Nexus keeps blob reconciliation state in its database, not in a log file.
 - name: _verify | Exercise authenticated Nexus APIs
   module_defaults:
     ansible.builtin.uri:
@@ -245,29 +245,31 @@
             contentDisposition: ATTACHMENT
         status_code: [ 201, 400 ]
 
-    - name: _verify | Record the reconciliation log size before upload
-      stat:
-        path: /mnt/scratch/nexus/reconciliation/{{ ansible_date_time.date }}
-      register: _nexus_reconciliation_before
-      become: true
-
     - name: _verify | Upload a raw object to the default blob store
       uri:
         url: https://nexus.{{ inventory_hostname }}.{{ domain }}/repository/test_reconciliation/probe-{{ ansible_date_time.epoch }}.txt
         method: PUT
         validate_certs: false
-        body: nexus reconciliation probe
+        # urllib labels a raw body form-urlencoded by default, and Jetty then
+        # consumes it as form parameters, storing an empty object.
+        headers:
+          Content-Type: text/plain
+        body: nexus blob store probe
         status_code: [ 201, 204 ]
 
-    - name: _verify | Wait for the reconciliation log to record the upload
-      stat:
-        path: /mnt/scratch/nexus/reconciliation/{{ ansible_date_time.date }}
-      register: _nexus_reconciliation_after
-      retries: 10
-      delay: 1
-      until:
-        - _nexus_reconciliation_after.stat.exists
-        - _nexus_reconciliation_after.stat.size > (_nexus_reconciliation_before.stat.size | default(0))
+    - name: _verify | Read the raw object back from the blob store
+      uri:
+        url: https://nexus.{{ inventory_hostname }}.{{ domain }}/repository/test_reconciliation/probe-{{ ansible_date_time.epoch }}.txt
+        validate_certs: false
+        return_content: true
+      register: _nexus_blob_probe
+      failed_when: _nexus_blob_probe.content != 'nexus blob store probe'
+
+    - name: _verify | The blob store wrote the object to its scratch mount
+      command: find /mnt/scratch/nexus -name '*.bytes' -newermt '@{{ ansible_date_time.epoch }}'
+      register: _nexus_blob_files
+      changed_when: false
+      failed_when: _nexus_blob_files.stdout_lines | length == 0
       become: true
 
     # Production Docker repositories use Nexus's native path-based routing. The

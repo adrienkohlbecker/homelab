@@ -7,8 +7,6 @@
     <resetJUL>true</resetJUL>
   </contextListener>
 
-  <jmxConfigurator/>
-
   <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
     <filter class="org.sonatype.nexus.logging.NexusLogFilter" />
     <encoder class="ch.qos.logback.classic.encoder.JsonEncoder">
@@ -68,36 +66,18 @@
     <appender-ref ref="auditconsole"/>
   </logger>
 
-  <appender name="blobstore-reconciliation-log-file" class="ch.qos.logback.classic.sift.SiftingAppender">
-    <discriminator>
-      <key>blobstore-reconciliation-path</key>
-      <defaultValue>unknown</defaultValue>
-    </discriminator>
-    <sift>
-      <appender name="FILE-${blobstore}" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
-          <Pattern>%d{"yyyy-MM-dd HH:mm:ss"},%msg%n</Pattern>
-        </encoder>
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-          <fileNamePattern>${blobstore-reconciliation-path}/%d</fileNamePattern>
-          <maxHistory>90</maxHistory>
-        </rollingPolicy>
-      </appender>
-    </sift>
-  </appender>
-  <logger name="blobstore-reconciliation-log" additivity="false">
-    <appender-ref ref="blobstore-reconciliation-log-file"/>
-  </logger>
-
-  <appender name="metrics" class="org.sonatype.nexus.logging.InstrumentedAppender"/>
+  <appender name="metrics" class="org.sonatype.nexus.common.log.InstrumentedAppender"/>
 
   <logger name="ch.qos.logback" level="WARN"/>
-  <logger name="org.eclipse.jetty.ee8.webapp" level="INFO"/>
-  <logger name="org.eclipse.jetty.ee8.webapp.StandardDescriptorProcessor" level="WARN"/>
+  <logger name="org.eclipse.jetty.ee10.webapp" level="INFO"/>
+  <logger name="org.eclipse.jetty.ee10.webapp.StandardDescriptorProcessor" level="WARN"/>
 
   <logger name="software.amazon.awssdk.services.ec2metadata" level="ERROR"/>
   <logger name="software.amazon.awssdk.auth.credentials" level="ERROR"/>
   <logger name="software.amazon.awssdk.regions" level="ERROR"/>
+
+  <logger name="org.flywaydb.core.FlywayExecutor" level="WARN"/>
+  <logger name="com.github.katjahahn" level="WARN"/>
 
   <!-- G1 grows Eden close to the fixed heap before inexpensive young
        collections. Nexus reports this as high heap usage even with low old-gen
