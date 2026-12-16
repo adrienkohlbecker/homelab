@@ -1,5 +1,6 @@
 """Unit tests for roles/media_tools/files/media_audit.py."""
 
+import argparse
 import json
 import sqlite3
 import subprocess
@@ -566,3 +567,60 @@ def test_stripped_hi_paths_reads_the_latest_content_row() -> None:
         history("/m/c.fr.srt", "fr", action=3, hi=True),
     ]
     assert audit.stripped_hi_paths(rows) == {"/m/a.en.srt", "/m/c.fr.srt"}
+
+
+def test_check_keys_are_unique() -> None:
+    keys = [check.key for check in audit.CHECKS]
+    assert len(keys) == len(set(keys))
+    assert set(keys) >= audit.INFORMATIONAL
+
+
+def test_select_checks_honours_only_skip_and_opt_in() -> None:
+    every = [check.key for check in audit.select_checks([], [], measure_fps=False)]
+    assert "fps_measured" not in every
+    assert "dv_invalid" in every
+    assert "fps_measured" in [check.key for check in audit.select_checks([], [], measure_fps=True)]
+    only = audit.select_checks(["fps_measured", "dv_invalid"], [], measure_fps=False)
+    assert [check.key for check in only] == ["dv_invalid", "fps_measured"]
+    assert "dv_invalid" not in [check.key for check in audit.select_checks([], ["dv_invalid"], measure_fps=False)]
+    with pytest.raises(ValueError, match="unknown checks nope"):
+        audit.select_checks(["nope"], [], measure_fps=False)
+
+
+def report_args(**overrides: Any) -> argparse.Namespace:
+    return argparse.Namespace(**({"all": False, "limit": 15, "since": "1 day ago"} | overrides))
+
+
+def test_run_report_isolates_failures_and_hides_clean_sections(capsys: pytest.CaptureFixture[str]) -> None:
+    def broken(_ctx: Any) -> list[str]:
+        raise ConnectionError("sonarr down")
+
+    checks = [
+        audit.Check("found", "Has findings", lambda _ctx: ["a", "b"]),
+        audit.Check("clean", "Nothing", lambda _ctx: []),
+        audit.Check("broken", "Raises", broken),
+        audit.Check("hi10p", "Informational", lambda _ctx: ["Anime: 3"]),
+    ]
+    ctx = audit.Context(sqlite3.connect(":memory:"), report_args(), {})
+    counts = audit.run_report(ctx, checks)
+    out = capsys.readouterr().out
+    assert "== found: Has findings (2)\n   a\n   b" in out
+    assert "== clean" not in out
+    assert "== broken: Raises\n   FAILED: ConnectionError: sonarr down" in out
+    assert audit.summary(counts) == "1 checks with findings, 1 clean, 1 failed, 1 informational"
+    audit.run_report(audit.Context(sqlite3.connect(":memory:"), report_args(all=True), {}), checks)
+    assert "== clean: Nothing (0)" in capsys.readouterr().out
+
+
+def test_context_shares_a_failure_without_retrying() -> None:
+    calls = []
+
+    def fetch() -> None:
+        calls.append(1)
+        raise TimeoutError("arr timed out")
+
+    ctx = audit.Context(sqlite3.connect(":memory:"), report_args(), {})
+    for _ in range(3):
+        with pytest.raises(TimeoutError):
+            ctx.shared("arr", fetch)
+    assert calls == [1]

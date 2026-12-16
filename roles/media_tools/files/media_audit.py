@@ -309,11 +309,16 @@ def normalise_language(code: str | None) -> str:
     return LANGUAGE_ALIASES.get(code, code) or "und"
 
 
-def run_sql_checks(conn: sqlite3.Connection, keep_subs: list[str]) -> Iterator[tuple[str, str, list[str]]]:
+def sql_params(keep_subs: list[str]) -> dict[str, str]:
+    """The named parameters SQL_CHECKS queries use."""
     # The database keeps the muxer's tag, so match both the /B and /T spellings.
     keep = {normalise_language(code) for code in keep_subs} | {"und"}
     keep |= {alias for alias, code in LANGUAGE_ALIASES.items() if code in keep}
-    params = {"keep_subs": json.dumps(sorted(keep))}
+    return {"keep_subs": json.dumps(sorted(keep))}
+
+
+def run_sql_checks(conn: sqlite3.Connection, keep_subs: list[str]) -> Iterator[tuple[str, str, list[str]]]:
+    params = sql_params(keep_subs)
     for key, title, query in SQL_CHECKS:
         yield key, title, [row[0] for row in conn.execute(query, params)]
 
@@ -1083,8 +1088,8 @@ def journal_findings(lines: Iterable[str]) -> dict[str, list[str]]:
 # --- Report -----------------------------------------------------------------
 
 
-def print_section(key: str, title: str, lines: list[str], limit: int) -> None:
-    print(f"\n== {key}: {title} ({len(lines)})")
+def print_section(key: str, title: str, lines: list[str], limit: int, accepted: int = 0) -> None:
+    print(f"\n== {key}: {title} ({len(lines)}{f', {accepted} accepted' if accepted else ''})")
     shown = lines if limit <= 0 else lines[:limit]
     for line in shown:
         print(f"   {line}")
@@ -1104,99 +1109,10 @@ def decode(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
     print(f"Decode check: {checked} files given a {mode} decode in this run")
 
 
-def audit(args: argparse.Namespace) -> None:
-    conn = connect(JELLYFIN_DB)
-    if args.decode_minutes:
-        decode(args, conn)
-    if args.decode_only:
-        return
-    config = load_config()
-    print(f"Library: {library_summary(conn)}")
-    for key, title, lines in run_sql_checks(conn, args.subtitle_languages.split(",")):
-        print_section(key, title, lines, args.limit)
-
-    if args.measure_fps:
-        print_section("fps_measured", "Measured frame rate of the odd_fps files", fps_findings(conn), args.limit)
-
-    arr = ArrLibrary.fetch(config)
-    jellyfin_paths = dict(conn.execute("select Path, Show from items"))
-    language = original_language_findings(audio_tracks(conn), arr.original_language)
-    print_section(
-        "dubbed_default", "Default audio is not the original language, which is present", language["dubbed_default"],
-        args.limit,
-    )  # fmt: skip
-    print_section("no_original_audio", "No original-language audio track", language["no_original_audio"], args.limit)
-    print_section(
-        "untagged_audio",
-        "Audio tracks carry no language, so the original-language check cannot run"
-        " (media_fix tracks --tag-single-untagged tags a lone track)",
-        language["untagged_audio"],
-        args.limit,
-    )
-    print_section("unmapped_language", "Original language name with no code", language["unmapped_language"], 0)
-    titles = conn.execute(
-        """select Name, Path || case when Type like '%.Series' then '/' else '' end, OriginalLanguage from BaseItems
-           where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0"""
-    )
-    print_section(
-        "original_language_mismatch",
-        "Jellyfin original language differs from Sonarr/Radarr (fix the TMDB match in Jellyfin or the arr)",
-        metadata_language_findings(titles, arr.original_language),
-        args.limit,
-    )
-    tracking = tracking_findings(jellyfin_paths, arr)
-    print_section("untracked", "In Jellyfin, not tracked by Sonarr/Radarr", tracking["untracked"], args.limit)
-    print_section("unscanned", "Tracked by Sonarr/Radarr, not in Jellyfin", tracking["unscanned"], args.limit)
-
-    files = file_findings(jellyfin_paths)
-    print_section("mislabelled_container", "Extension does not match the container", files["mislabelled_container"], 0)
-    print_section("missing_file", "In Jellyfin, missing on disk (rescan pending?)", files["missing_file"], args.limit)
-    print_section(
-        "orphan_trickplay",
-        "Trickplay folders whose media file is gone (media_fix trickplay removes them)",
-        orphan_trickplay(HOST_MEDIA),
-        args.limit,
-    )
-    print_section(
-        "subtitle_encoding",
-        "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
-        non_utf8_subtitles(HOST_MEDIA, library_videos(conn)),
-        args.limit,
-    )
-    print_section(
-        "hi_sidecars",
-        "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
-        [
-            f"{path} -- {marked} of {total} cues"
-            for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA, library_videos(conn))
-        ],
-        args.limit,
-    )
-    print_section(
-        "subtitle_timing",
-        "Sidecar subtitles whose cues run past the video or stop well before its end"
-        " (wrong cut or frame rate; media_fix redownload_subs replaces them)",
-        [f"{path} -- {problem}" for path, problem in subtitle_timing(HOST_MEDIA, video_runtimes(conn))],
-        args.limit,
-    )
-    print_section(
-        "hi_only",
-        "Languages whose only subtitles are hearing-impaired, including HI downloads Bazarr's remove_HI saved"
-        " under a normal name (media_fix replace_hi searches for normal ones)",
-        [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(config["bazarr"], BAZARR_LANGUAGES)],
-        args.limit,
-    )
-    coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE), file_signature)
-    print_section("decode_errors", f"Files ffmpeg could not decode cleanly ({coverage})", failed, args.limit)
-    print_section(
-        "active_transcodes",
-        "Sessions transcoding now, with Jellyfin's reasons",
-        session_findings(jellyfin_request(config, "/Sessions?activeWithinSeconds=600")),
-        0,
-    )
-
+def journal_history(since: str) -> dict[str, list[str]]:
+    """Transcode jobs and playback clients from Jellyfin's journal since `since`."""
     journal = subprocess.Popen(
-        ["journalctl", "-u", "jellyfin", "-o", "json", "--no-pager", "--since", args.since],
+        ["journalctl", "-u", "jellyfin", "-o", "json", "--no-pager", "--since", since],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -1204,8 +1120,194 @@ def audit(args: argparse.Namespace) -> None:
     history = journal_findings(journal.stdout)
     if journal.wait():
         raise RuntimeError(f"journalctl exited {journal.returncode}")
-    print_section("transcodes", f"HLS transcode jobs since {args.since}", history["transcodes"], 0)
-    print_section("clients", f"Playback sessions by client since {args.since}", history["clients"], 0)
+    return history
+
+
+class Context:
+    """What checks share: the database, the arguments, the config, and results several sections read."""
+
+    def __init__(self, conn: sqlite3.Connection, args: argparse.Namespace, config: dict[str, str]):
+        self.conn, self.args, self.config = conn, args, config
+        self._shared: dict[str, tuple[Any, Exception | None]] = {}
+
+    def shared(self, name: str, compute: Callable[[], Any]) -> Any:
+        """compute() once per run. A failure is kept too, so every section that needs it fails without retrying."""
+        if name not in self._shared:
+            try:
+                self._shared[name] = (compute(), None)
+            except Exception as error:
+                self._shared[name] = (None, error)
+        value, error = self._shared[name]
+        if error:
+            raise error
+        return value
+
+    @property
+    def arr(self) -> ArrLibrary:
+        return self.shared("arr", lambda: ArrLibrary.fetch(self.config))
+
+    @property
+    def language(self) -> dict[str, list[str]]:
+        return self.shared(
+            "language", lambda: original_language_findings(audio_tracks(self.conn), self.arr.original_language)
+        )
+
+    @property
+    def jellyfin_paths(self) -> dict[str, str]:
+        return self.shared("paths", lambda: dict(self.conn.execute("select Path, Show from items")))
+
+    @property
+    def tracking(self) -> dict[str, list[str]]:
+        return self.shared("tracking", lambda: tracking_findings(self.jellyfin_paths, self.arr))
+
+    @property
+    def files(self) -> dict[str, list[str]]:
+        return self.shared("files", lambda: file_findings(self.jellyfin_paths))
+
+    @property
+    def videos(self) -> list[str]:
+        return self.shared("videos", lambda: library_videos(self.conn))
+
+    @property
+    def history(self) -> dict[str, list[str]]:
+        return self.shared("history", lambda: journal_history(self.args.since))
+
+
+class Check(NamedTuple):
+    """One report section: run returns its finding lines."""
+
+    key: str
+    title: str
+    run: Callable[[Context], list[str]]
+    full: bool = False  # print every line whatever --limit says
+    opt_in: bool = False  # slow: runs only when named (--only, or its own flag)
+
+
+def sql_check(query: str) -> Callable[[Context], list[str]]:
+    return lambda ctx: [row[0] for row in ctx.conn.execute(query, sql_params(ctx.args.subtitle_languages.split(",")))]
+
+
+def metadata_language_check(ctx: Context) -> list[str]:
+    titles = ctx.conn.execute(
+        """select Name, Path || case when Type like '%.Series' then '/' else '' end, OriginalLanguage from BaseItems
+           where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0"""
+    )
+    return metadata_language_findings(titles, ctx.arr.original_language)
+
+
+def decode_check(ctx: Context) -> list[str]:
+    coverage, failed = decode_findings(existing_paths(ctx.conn), load_decode_cache(DECODE_CACHE), file_signature)
+    print(f"Decode check: {coverage}")
+    return failed
+
+
+CHECKS: list[Check] = [
+    *(Check(key, title, sql_check(query)) for key, title, query in SQL_CHECKS),
+    Check("fps_measured", "Measured frame rate of the odd_fps files (--measure-fps)",
+          lambda ctx: fps_findings(ctx.conn), opt_in=True),
+    Check("dubbed_default", "Default audio is not the original language, which is present",
+          lambda ctx: ctx.language["dubbed_default"]),
+    Check("no_original_audio", "No original-language audio track", lambda ctx: ctx.language["no_original_audio"]),
+    Check("untagged_audio", "Audio tracks carry no language, so the original-language check cannot run"
+                            " (media_fix tracks --tag-single-untagged tags a lone track)",
+          lambda ctx: ctx.language["untagged_audio"]),
+    Check("unmapped_language", "Original language name with no code",
+          lambda ctx: ctx.language["unmapped_language"], full=True),
+    Check("original_language_mismatch", "Jellyfin original language differs from Sonarr/Radarr"
+                                        " (fix the TMDB match in Jellyfin or the arr)", metadata_language_check),
+    Check("untracked", "In Jellyfin, not tracked by Sonarr/Radarr", lambda ctx: ctx.tracking["untracked"]),
+    Check("unscanned", "Tracked by Sonarr/Radarr, not in Jellyfin", lambda ctx: ctx.tracking["unscanned"]),
+    Check("mislabelled_container", "Extension does not match the container",
+          lambda ctx: ctx.files["mislabelled_container"], full=True),
+    Check("missing_file", "In Jellyfin, missing on disk (rescan pending?)", lambda ctx: ctx.files["missing_file"]),
+    Check("orphan_trickplay", "Trickplay folders whose media file is gone (media_fix trickplay removes them)",
+          lambda ctx: orphan_trickplay(HOST_MEDIA)),
+    Check("subtitle_encoding", "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
+          lambda ctx: non_utf8_subtitles(HOST_MEDIA, ctx.videos)),
+    Check("hi_sidecars", "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
+          lambda ctx: [f"{path} -- {marked} of {total} cues"
+                       for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA, ctx.videos)]),
+    Check("subtitle_timing", "Sidecar subtitles whose cues run past the video or stop well before its end"
+                             " (wrong cut or frame rate; media_fix redownload_subs replaces them)",
+          lambda ctx: [f"{path} -- {problem}" for path, problem in subtitle_timing(HOST_MEDIA, video_runtimes(ctx.conn))]),
+    Check("hi_only", "Languages whose only subtitles are hearing-impaired, including HI downloads Bazarr's"
+                     " remove_HI saved under a normal name (media_fix replace_hi searches for normal ones)",
+          lambda ctx: [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(ctx.config["bazarr"], BAZARR_LANGUAGES)]),
+    Check("decode_errors", "Files ffmpeg could not decode cleanly (media_audit --decode-minutes N checks more)",
+          decode_check),
+    Check("active_transcodes", "Sessions transcoding now, with Jellyfin's reasons",
+          lambda ctx: session_findings(jellyfin_request(ctx.config, "/Sessions?activeWithinSeconds=600")), full=True),
+    Check("transcodes", "HLS transcode jobs in the --since window",
+          lambda ctx: ctx.history["transcodes"], full=True),
+    Check("clients", "Playback sessions by client in the --since window", lambda ctx: ctx.history["clients"], full=True),
+]  # fmt: skip
+# Sections that describe the library rather than flag a problem: they print
+# when non-empty but do not count as findings in the summary.
+INFORMATIONAL = {"hi10p", "ass_subs", "same_language_forced_subs", "active_transcodes", "transcodes", "clients"}
+
+
+def select_checks(only: list[str], skip: list[str], measure_fps: bool) -> list[Check]:
+    """The checks to run, in report order; unknown keys are an error."""
+    unknown = sorted((set(only) | set(skip)) - {check.key for check in CHECKS})
+    if unknown:
+        raise ValueError(f"unknown checks {', '.join(unknown)} (--list-checks shows them)")
+    return [
+        check
+        for check in CHECKS
+        if (not only or check.key in only)
+        and check.key not in skip
+        and (not check.opt_in or check.key in only or (check.key == "fps_measured" and measure_fps))
+    ]
+
+
+def run_report(ctx: Context, selected: list[Check]) -> collections.Counter[str]:
+    """Print each selected section; returns counts of findings, clean, informational, and failed checks.
+
+    A check that raises prints FAILED and the report goes on: one service
+    being down must not hide the other sections. Empty sections print only
+    with --all.
+    """
+    counts: collections.Counter[str] = collections.Counter()
+    for check in selected:
+        try:
+            lines = check.run(ctx)
+        except Exception as error:
+            counts["failed"] += 1
+            print(f"\n== {check.key}: {check.title}\n   FAILED: {type(error).__name__}: {error}")
+            continue
+        if not lines:
+            counts["clean"] += 1
+        else:
+            counts["informational" if check.key in INFORMATIONAL else "findings"] += 1
+        if lines or ctx.args.all:
+            print_section(check.key, check.title, lines, 0 if check.full else ctx.args.limit)
+    return counts
+
+
+def summary(counts: collections.Counter[str]) -> str:
+    line = f"{counts['findings']} checks with findings, {counts['clean']} clean, {counts['failed']} failed"
+    return line + (f", {counts['informational']} informational" if counts["informational"] else "")
+
+
+def audit(args: argparse.Namespace) -> int:
+    """Run the decode check and the report; returns how many checks failed."""
+    if args.list_checks:
+        for check in CHECKS:
+            print(f"{check.key:28} {check.title}")
+        return 0
+    try:
+        selected = select_checks(args.only, args.skip, args.measure_fps)
+    except ValueError as error:
+        sys.exit(f"media_audit: {error}")
+    conn = connect(JELLYFIN_DB)
+    if args.decode_minutes:
+        decode(args, conn)
+    if args.decode_only:
+        return 0
+    print(f"Library: {library_summary(conn)}")
+    counts = run_report(Context(conn, args, load_config()), selected)
+    print(f"\n{summary(counts)}{'' if args.all else ' (--all shows the clean ones)'}")
+    return counts["failed"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -1219,6 +1321,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="comma-separated ISO 639-2 subtitle languages allowed to be default or forced",
     )
     parser.add_argument("--limit", type=int, default=15, help="lines shown per section (0 = all)")
+    parser.add_argument("--all", action="store_true", help="also print the sections with nothing to report")
+    parser.add_argument(
+        "--only",
+        action="extend",
+        type=lambda keys: keys.split(","),
+        default=[],
+        help="run only these checks (comma-separated)",
+    )
+    parser.add_argument(
+        "--skip",
+        action="extend",
+        type=lambda keys: keys.split(","),
+        default=[],
+        help="skip these checks (comma-separated)",
+    )
+    parser.add_argument("--list-checks", action="store_true", help="list the check keys and exit")
     parser.add_argument(
         "--measure-fps",
         action="store_true",
@@ -1242,8 +1360,7 @@ def main() -> int:
     args = parse_args(sys.argv[1:])
     if os.geteuid() != 0:
         sys.exit("media_audit: run as root (it reads the Jellyfin database and the Sonarr/Radarr API keys)")
-    audit(args)
-    return 0
+    return 1 if audit(args) else 0
 
 
 if __name__ == "__main__":
