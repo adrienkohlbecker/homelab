@@ -440,6 +440,16 @@ class Stream(NamedTuple):
     forced: bool
     external: bool
     original: bool
+    path: str = ""  # a sidecar's container path
+
+
+class PolicyItem(NamedTuple):
+    """A movie or episode with its audio and subtitle streams."""
+
+    show: str
+    path: str  # container path
+    original_language: str | None  # ISO 639-2/B, an episode inheriting its series'
+    streams: list[Stream]
 
 
 def jellyfin_audio(streams: list[Stream], original_language: str | None) -> Stream | None:
@@ -531,23 +541,53 @@ def subtitle_policy_problem(
     )
 
 
-def policy_items(conn: sqlite3.Connection) -> Iterator[tuple[str, str | None, list[Stream]]]:
-    """(show, original language as ISO 639-2/B, streams) of every item, episodes inheriting their series' language."""
+def policy_items(conn: sqlite3.Connection) -> Iterator[PolicyItem]:
+    """Every movie and episode with its audio and subtitle streams."""
     rows = conn.execute(
-        """select i.Id, i.Show, coalesce(nullif(b.OriginalLanguage, ''), nullif(p.OriginalLanguage, '')),
-                  m.StreamType, m.Language, m.IsDefault, m.IsForced, m.IsExternal, m.IsOriginal
+        """select i.Id, i.Show, i.Path, coalesce(nullif(b.OriginalLanguage, ''), nullif(p.OriginalLanguage, '')),
+                  m.StreamType, m.Language, m.IsDefault, m.IsForced, m.IsExternal, m.IsOriginal, m.Path
            from items i join BaseItems b on b.Id = i.Id left join BaseItems p on p.Id = i.SeriesId
            join MediaStreamInfos m on m.ItemId = i.Id and m.StreamType in (0, 2)
            order by i.Id, m.StreamIndex"""
     )
     for _item_id, group in itertools.groupby(rows, key=lambda row: row[0]):
         rows_of_item = list(group)
-        _id, show, tmdb_language, *_ = rows_of_item[0]
+        _id, show, item_path, tmdb_language, *_ = rows_of_item[0]
         streams = [
-            Stream(kind, normalise_language(lang), bool(default), bool(forced), bool(external), bool(original))
-            for *_, kind, lang, default, forced, external, original in rows_of_item
-        ]
-        yield show, TMDB_LANGUAGE_CODES.get(tmdb_language or ""), streams
+            Stream(
+                kind, normalise_language(lang), bool(default), bool(forced), bool(external), bool(original),
+                stream_path if external else "",
+            )
+            for *_, kind, lang, default, forced, external, original, stream_path in rows_of_item
+        ]  # fmt: skip
+        yield PolicyItem(show, item_path, TMDB_LANGUAGE_CODES.get(tmdb_language or ""), streams)
+
+
+def plays_french(item: PolicyItem) -> bool:
+    """Whether the audio Jellyfin plays for this item is French."""
+    audio = jellyfin_audio(item.streams, item.original_language)
+    return audio is not None and audio.language == "fre"
+
+
+def english_subtitles(item: PolicyItem) -> list[Stream]:
+    return [s for s in item.streams if s.kind == 2 and s.language == "eng"]
+
+
+def english_subs_on_french_audio(conn: sqlite3.Connection) -> list[PolicyItem]:
+    """Items playing French audio that carry English subtitles, embedded or sidecar (the household wants none)."""
+    return [item for item in policy_items(conn) if plays_french(item) and english_subtitles(item)]
+
+
+def english_subs_french_audio_findings(conn: sqlite3.Connection) -> list[str]:
+    counts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    for item in english_subs_on_french_audio(conn):
+        counts[item.show]["items"] += 1
+        for stream in english_subtitles(item):
+            counts[item.show][describe_stream(stream)] += 1
+    return [
+        f"{show}: {c.pop('items')} items ({', '.join(f'{kind} x{n}' for kind, n in sorted(c.items()))})"
+        for show, c in sorted(counts.items())
+    ]
 
 
 def subtitle_policy_findings(conn: sqlite3.Connection) -> list[str]:
@@ -565,9 +605,9 @@ def subtitle_policy_findings(conn: sqlite3.Connection) -> list[str]:
     lines = []
     for (mode, preferred), names in sorted(settings.items()):
         counts = collections.Counter(
-            (show, problem)
-            for show, original, streams in items
-            if (problem := subtitle_policy_problem(streams, original, {preferred} - {""}, mode))
+            (item.show, problem)
+            for item in items
+            if (problem := subtitle_policy_problem(item.streams, item.original_language, {preferred} - {""}, mode))
         )
         label = f"[{', '.join(names)}: {SUBTITLE_MODES.get(mode, mode)} {preferred or 'any language'}]"
         lines += [f"{label} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()]
@@ -1383,6 +1423,9 @@ CHECKS: list[Check] = [
     Check("subtitle_policy", "Subtitle a user's settings turn on is not French with French audio and English"
                              " otherwise, per [users: subtitle mode and language]",
           lambda ctx: subtitle_policy_findings(ctx.conn)),
+    Check("english_subs_french_audio", "English subtitles on items playing French audio"
+                                       " (media_fix drop_english_subs)",
+          lambda ctx: english_subs_french_audio_findings(ctx.conn)),
     Check("fps_measured", "Measured frame rate of the odd_fps files (--measure-fps)",
           lambda ctx: fps_findings(ctx.conn), opt_in=True),
     Check("dubbed_default", "Default audio is not the original language, which is present",

@@ -20,7 +20,7 @@ create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType inte
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
   AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
   IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, IsOriginal integer default 0, Title text,
-  IsHearingImpaired integer default 0);
+  IsHearingImpaired integer default 0, Path text);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
 create table Users (Username text, AudioLanguagePreference text, PlayDefaultAudioTrack integer,
@@ -738,22 +738,47 @@ def test_subtitle_policy_problem(streams: list[Any], expected: str | None) -> No
     assert audit.subtitle_policy_problem(streams, None, {"eng"}, DEFAULT) == expected
 
 
-def test_subtitle_policy_findings_counts_per_show(tmp_path: Path) -> None:
+@pytest.fixture
+def french_series(tmp_path: Path) -> sqlite3.Connection:
+    """Two episodes of a French series with an English dub flagged default, English and French sidecars."""
     path = tmp_path / "jellyfin.db"
     with sqlite3.connect(path) as db:
         db.executescript(SCHEMA)
         db.execute("insert into BaseItems (Id, Type, Name, OriginalLanguage) values ('s', 'Series', 'Bref', 'fr')")
         for n in (1, 2):
             add_item(db, f"e{n}", EPISODE, SeriesId="s", SeriesName="Bref", OriginalLanguage=None)
-            add_stream(db, f"e{n}", 0, 2, "subrip", Language="eng", IsExternal=1)
-            add_stream(db, f"e{n}", 1, 2, "subrip", Language="fra", IsExternal=1)
+            add_stream(db, f"e{n}", 0, 2, "subrip", Language="eng", IsExternal=1, Path=f"/media/TV/Bref/e{n}.en.srt")
+            add_stream(db, f"e{n}", 1, 2, "subrip", Language="fra", IsExternal=1, Path=f"/media/TV/Bref/e{n}.fr.srt")
             add_stream(db, f"e{n}", 2, 0, "aac", Language="eng", IsDefault=1)  # a dub, flagged default
             add_stream(db, f"e{n}", 3, 0, "aac", Language="fre")
+        add_stream(db, "e2", 4, 2, "subrip", Language="eng", IsForced=1)
+        # An English film with a French dub: English audio plays, its English subtitle stays.
+        add_item(db, "m", MOVIE, OriginalLanguage="en")
+        add_stream(db, "m", 0, 0, "aac", Language="fre", IsDefault=1)
+        add_stream(db, "m", 1, 0, "aac", Language="eng")
+        add_stream(db, "m", 2, 2, "subrip", Language="eng")
         db.execute(
             "insert into Users (Username, SubtitleMode, SubtitleLanguagePreference) values"
             " ('a', 0, 'eng'), ('b', 0, 'eng'), ('c', 4, 'fre')"
         )
-    assert audit.subtitle_policy_findings(audit.connect(str(path))) == [
+    return audit.connect(str(path))
+
+
+def test_english_subs_on_french_audio_lists_every_english_track(french_series: sqlite3.Connection) -> None:
+    items = audit.english_subs_on_french_audio(french_series)
+    assert [[s.path for s in audit.english_subtitles(item)] for item in items] == [
+        ["/media/TV/Bref/e1.en.srt"],
+        ["/media/TV/Bref/e2.en.srt", ""],
+    ]
+    assert audit.english_subs_french_audio_findings(french_series) == [
+        "Bref: 2 items (eng embedded forced x1, eng sidecar x2)"
+    ]
+
+
+def test_subtitle_policy_findings_counts_per_show(french_series: sqlite3.Connection) -> None:
+    assert audit.subtitle_policy_findings(french_series) == [
         "[a, b: Default eng] Bref: fre audio plays eng sidecar, wants fre x2",
+        "[a, b: Default eng] m: eng audio plays none, wants eng x1",
         "[c: Smart fre] Bref: fre audio plays none, wants fre x2",
+        "[c: Smart fre] m: eng audio plays none, wants eng x1",
     ]
