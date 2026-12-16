@@ -858,22 +858,34 @@ def cmd_trickplay(args: argparse.Namespace) -> None:
 # Audit findings no header edit or remux can fix, as path queries over the audit's views.
 # Hi10P is deliberately absent: 8-bit re-releases of 10-bit anime often band
 # worse, and clients decode it in software, so it stays informational.
+# (path, the strings an accepted pattern of the check may match: title, show, audit line)
 REDOWNLOAD_QUERIES = {
-    "video_codec": "select i.Path from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')",
-    "container": "select Path from items where Ext not in ('mkv', 'mp4', 'm4v')",
-    "dv_el": "select i.Path from items i join v on v.ItemId = i.Id where v.DvProfile = 7",
+    "video_codec": """select i.Path, i.Title, i.Show, '' from items i join v on v.ItemId = i.Id
+                      where v.Codec not in ('h264', 'hevc', 'vp9')""",
+    "container": "select Path, Title, Show, '' from items where Ext not in ('mkv', 'mp4', 'm4v')",
+    "dv_el": f"""select i.Path, i.Title, i.Show, i.Title || ' -- P7' from items i join v on v.ItemId = i.Id
+                where {audit.DV_EL}""",
 }
 
 
-def audit_paths(keys: list[str]) -> list[str]:
+def audit_paths(keys: list[str], accepted: audit.Accepted) -> list[str]:
+    """The files the audit's checks keys report, less those their accepted findings keep.
+
+    A file is kept when one of its check's accepted patterns matches its
+    title, its show, its path, or its finding line where the check lists one
+    per file: the operator accepted it, so it is not replaced.
+    """
     conn = audit.connect(audit.JELLYFIN_DB)
     paths: set[str] = set()
     for key in keys:
+        patterns = accepted.get(key, [])
         if key == "decode_errors":
             cache = audit.load_decode_cache(audit.DECODE_CACHE)
-            paths |= set(audit.current_decode_errors(audit.existing_paths(conn), cache, audit.file_signature))
+            errors = audit.current_decode_errors(audit.existing_paths(conn), cache, audit.file_signature)
+            rows = [(path, "", "", f"{path} -- {error}") for path, error in errors.items()]
         else:
-            paths |= {path for (path,) in conn.execute(REDOWNLOAD_QUERIES[key])}
+            rows = conn.execute(REDOWNLOAD_QUERIES[key]).fetchall()
+        paths |= {row[0] for row in rows if not any(p.search(text) for p in patterns for text in row if text)}
     return sorted(paths)
 
 
@@ -917,7 +929,8 @@ def cmd_redownload(args: argparse.Namespace) -> None:
     config = audit.load_config()
     paths = {container_path(p) for p in args.paths}
     if args.from_audit:
-        paths |= set(audit_paths(args.from_audit))
+        keys = [check.key for check in audit.CHECKS]
+        paths |= set(audit_paths(args.from_audit, audit.load_accepted(audit.ACCEPTED, keys)))
     if not paths:
         sys.exit("no files given (paths or --from-audit)")
     sonarr, radarr = config["sonarr"], config["radarr"]

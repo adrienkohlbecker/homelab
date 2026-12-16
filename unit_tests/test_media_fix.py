@@ -3,6 +3,7 @@
 import argparse
 import codecs
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -615,6 +616,31 @@ def fake_sonarr(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
 def redownload(apply: bool, monitor: bool = False) -> argparse.Namespace:
     paths = ["/media/TV/Kept/e1.avi", "/media/TV/Dropped/e1.avi"]
     return argparse.Namespace(paths=paths, from_audit=[], apply=apply, monitor=monitor)
+
+
+def test_audit_paths_leave_out_accepted_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "jellyfin.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
+                 TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer,
+                 SeriesId text, SeriesName text, ProductionYear integer, IsVirtualItem integer default 0);
+               create table MediaStreamInfos (ItemId text, StreamType integer, Codec text, DvProfile integer,
+                 DvBlSignalCompatibilityId integer, RpuPresentFlag integer, BlPresentFlag integer, CodecTag text,
+                 Language text);"""
+        )
+        for item_id, year in (("Kept", 2001), ("Replaced", 2002), ("Malformed", 2003)):
+            conn.execute(
+                "insert into BaseItems (Id, Type, Path, Name, ProductionYear) values (?, ?, ?, ?, ?)",
+                (item_id, "MediaBrowser.Controller.Entities.Movies.Movie", f"/media/{item_id}.mkv", item_id, year),
+            )
+            # Malformed: a P7 record Jellyfin does not take for Dolby Vision.
+            rpu = int(item_id != "Malformed")
+            conn.execute("insert into MediaStreamInfos values (?, 1, 'hevc', 7, 6, ?, 1, null, null)", (item_id, rpu))
+    monkeypatch.setattr(audit, "JELLYFIN_DB", str(db))
+    accepted = {"dv_el": [re.compile(r"^Kept \(2001\) -- P7$")]}
+    assert fix.audit_paths(["dv_el"], accepted) == ["/media/Replaced.mkv"]
+    assert fix.audit_paths(["dv_el"], {}) == ["/media/Kept.mkv", "/media/Replaced.mkv"]
 
 
 def test_cmd_redownload_skips_unmonitored_series(fake_sonarr: list[tuple[str, str, Any]]) -> None:
