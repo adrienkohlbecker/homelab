@@ -307,10 +307,15 @@ run = 'HCLOUD_TOKEN="$HCLOUD_TOKEN_OP" op run -- tofu "$@"'
 
 # Unbuffered so a run redirected to a file (an agent's background job) shows
 # each task as it starts rather than in block-sized bursts or only at exit.
+# Applies only from the main checkout on master: a worktree or another branch
+# would ship code master does not have.
 [tasks."ansible"]
-description = "ansible-playbook against site.yml (forwards args)"
+description = "ansible-playbook against site.yml (forwards args); main checkout on master only"
 env = { PYTHONUNBUFFERED = "1" }
-run = 'ansible-playbook site.yml "$@"'
+run = '''
+if [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ] || [ "$(git branch --show-current)" != master ]; then echo "mise run ansible: apply from the main checkout on master, not a worktree or another branch" >&2; exit 1; fi
+ansible-playbook site.yml "$@"
+'''
 
 # Dry run, so agents may run it without a prompt. ansible.cfg always diffs,
 # so a changed secret-bearing template still prints its rendered content.
