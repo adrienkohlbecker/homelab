@@ -767,7 +767,7 @@ def bazarr_titles(base: str) -> list[BazarrTitle]:
     movies = bazarr_request(base, "/movies?start=0&length=-1")["data"]
     return [
         *(
-            BazarrTitle("/series", "seriesid", s["sonarrSeriesId"], s["title"], s["path"], s["profileId"])
+            BazarrTitle("/series", "seriesid", s["sonarrSeriesId"], s["title"], s["path"].rstrip("/"), s["profileId"])
             for s in series
         ),
         *(BazarrTitle("/movies", "radarrid", m["radarrId"], m["title"], m["path"], m["profileId"]) for m in movies),
@@ -775,8 +775,18 @@ def bazarr_titles(base: str) -> list[BazarrTitle]:
 
 
 def bazarr_profile_id(base: str, name: str) -> int:
+    """The id of Bazarr's French-only language profile called name.
+
+    Raises RuntimeError when there is none, or when it also wants another
+    language: it would bring English back to the titles it is given.
+    """
     for profile in bazarr_request(base, "/system/languages/profiles"):
         if profile["name"] == name:
+            languages = {item["language"] for item in profile.get("items") or []}
+            if languages != {"fr"}:
+                raise RuntimeError(
+                    f'Bazarr profile "{name}" wants {", ".join(sorted(languages)) or "no language"}, not French only'
+                )
             return profile["profileId"]
     raise RuntimeError(
         f'Bazarr has no language profile named "{name}": create it with French only in Settings > Languages'

@@ -941,16 +941,19 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
 
 
 def assign_bazarr_profile(base: str, titles: list[audit.BazarrTitle], profile: int) -> None:
-    """Give titles the Bazarr profile, checking Bazarr took it (its API ignores a body it cannot parse)."""
-    for endpoint, id_field in (("/series", "seriesid"), ("/movies", "radarrid")):
-        ids = [t.id for t in titles if t.endpoint == endpoint]
-        if not ids:
+    """Give titles the Bazarr profile, checking Bazarr took it (its API ignores a body it cannot parse).
+
+    Every title must read back with the profile: one missing from the answer counts as not taken.
+    """
+    for endpoint, id_field, key in (("/series", "seriesid", "sonarrSeriesId"), ("/movies", "radarrid", "radarrId")):
+        wanted = {t.id: t.title for t in titles if t.endpoint == endpoint}
+        if not wanted:
             continue
+        ids = list(wanted)
         audit.bazarr_request(base, endpoint, "POST", {id_field: ids, "profileid": [str(profile)] * len(ids)})
         query = urllib.parse.urlencode({f"{id_field}[]": ids}, doseq=True)
-        stale = [
-            r["title"] for r in audit.bazarr_request(base, f"{endpoint}?{query}")["data"] if r["profileId"] != profile
-        ]
+        taken = {r[key] for r in audit.bazarr_request(base, f"{endpoint}?{query}")["data"] if r["profileId"] == profile}
+        stale = [title for title_id, title in wanted.items() if title_id not in taken]
         if stale:
             raise RuntimeError(f"Bazarr kept its old profile on {', '.join(stale)}")
 
@@ -1129,9 +1132,11 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
     for item in targets:
         print(item.path, flush=True)
         keeper = next((t for t in english_titles if t.covers(item.path)), None)
-        if keeper:
-            # Bazarr would download English again for a title whose profile keeps it.
-            print(f"    skipped: Bazarr profile of {keeper.title} still wants English")
+        if keeper or not any(t.covers(item.path) for t in french):
+            # Bazarr would download English again for a title whose profile keeps
+            # it, and nothing shows the profile of one it does not list.
+            why = f"Bazarr profile of {keeper.title} still wants English" if keeper else "no Bazarr title covers it"
+            print(f"    skipped: {why}")
             outcomes["skipped"] += 1
             continue
         try:

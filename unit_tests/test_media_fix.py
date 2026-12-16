@@ -644,7 +644,10 @@ def test_assign_bazarr_profile_checks_bazarr_took_it(monkeypatch: pytest.MonkeyP
             for id in body.get("seriesid", body.get("radarrid")):
                 profiles[id] = int(body["profileid"][0]) if id != 2 else 1  # Bazarr ignores series 2
             return None
-        return {"data": [{"title": f"t{id}", "profileId": profiles[id]} for id in (1, 2, 7) if f"={id}" in path]}
+        key = "sonarrSeriesId" if path.startswith("/series") else "radarrId"
+        return {"data": [
+            {key: id, "title": f"t{id}", "profileId": profiles[id]} for id in (1, 2, 7) if f"={id}" in path
+        ]}  # fmt: skip
 
     monkeypatch.setattr(audit, "bazarr_request", bazarr)
     fix.assign_bazarr_profile("b", [bazarr_title("/series", 1, "x"), bazarr_title("/movies", 7, "y")], 5)
@@ -656,6 +659,34 @@ def test_assign_bazarr_profile_checks_bazarr_took_it(monkeypatch: pytest.MonkeyP
     ]
     with pytest.raises(RuntimeError, match="kept its old profile on t2"):
         fix.assign_bazarr_profile("b", [bazarr_title("/series", 2, "x")], 5)
+    # A title missing from the read-back did not take it either.
+    with pytest.raises(RuntimeError, match="kept its old profile on t3"):
+        fix.assign_bazarr_profile("b", [bazarr_title("/series", 3, "x")], 5)
+
+
+def test_bazarr_profile_id_needs_a_french_only_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    profiles = [
+        {"profileId": 1, "name": "English French", "items": [{"language": "en"}, {"language": "fr"}]},
+        {"profileId": 2, "name": "French", "items": [{"language": "fr"}, {"language": "fr"}]},
+    ]
+    monkeypatch.setattr(audit, "bazarr_request", lambda base, path: profiles)
+    assert audit.bazarr_profile_id("b", "French") == 2
+    with pytest.raises(RuntimeError, match='"English French" wants en, fr, not French only'):
+        audit.bazarr_profile_id("b", "English French")
+    with pytest.raises(RuntimeError, match='no language profile named "Français"'):
+        audit.bazarr_profile_id("b", "Français")
+
+
+def test_bazarr_titles_drop_a_trailing_slash(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = {
+        "/series?start=0&length=-1": {"data": [
+            {"sonarrSeriesId": 1, "title": "Show", "path": "/media/TV/Show/", "profileId": 1},
+        ]},
+        "/movies?start=0&length=-1": {"data": []},
+    }  # fmt: skip
+    monkeypatch.setattr(audit, "bazarr_request", lambda base, path: replies[path])
+    (show,) = audit.bazarr_titles("b")
+    assert show.covers("/media/TV/Show/S01/e1.mkv")
 
 
 def test_english_track_ids() -> None:
@@ -707,12 +738,15 @@ def french_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
 
     def bazarr(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
         if path == "/system/languages/profiles":
-            return [{"profileId": 1, "name": "English French"}, {"profileId": 2, "name": "French"}]
+            return [
+                {"profileId": 1, "name": "English French", "items": [{"language": "en"}, {"language": "fr"}]},
+                {"profileId": 2, "name": "French", "items": [{"language": "fr"}]},
+            ]
         if method == "POST":
             state["events"].append(("bazarr", body))
             return None
         if path.startswith("/series?seriesid"):
-            return {"data": [{"title": "Bref", "profileId": 2}]}
+            return {"data": [{"sonarrSeriesId": 9, "title": "Bref", "profileId": 2}]}
         if path.startswith("/series"):
             return {"data": [{"sonarrSeriesId": 9, "title": "Bref", "path": "/media/TV/Bref", "profileId": 1}]}
         return {"data": []}
@@ -827,6 +861,15 @@ def test_english_sidecars_leave_shared_and_outside_files(tmp_path: Path, monkeyp
     ]
     vobsub = item("/media/Film/film.mkv", "fre", stream("sub:eng", path="/media/Film/film.idx"))
     assert fix.english_sidecars(vobsub) == ([tmp_path / "Film/film.idx", tmp_path / "Film/film.sub"], [])
+
+
+def test_cmd_drop_english_subs_skips_items_bazarr_does_not_list(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    french_library["items"][0] = french_library["items"][0]._replace(path="/media/Movies/Film/film.mkv")
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    assert "skipped: no Bazarr title covers it" in capsys.readouterr().out
+    assert french_library["events"] == []
 
 
 def test_cmd_drop_english_subs_reruns_before_a_rescan(
