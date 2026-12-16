@@ -28,7 +28,7 @@ bunk_unifi_mongodb_image: docker.io/devferris/mongodb-no-avx:8.0.17-nehalem@sha2
 
 headscale_image:     docker.io/headscale/headscale:0.29.8  # 2026-11-26
 
-homeassistant_image: ghcr.io/home-assistant/home-assistant:2026.10.1  # 2026-10-10
+homeassistant_image: ghcr.io/home-assistant/home-assistant:2026.12.2  # 2026-12-10
 homepage_image:      ghcr.io/gethomepage/homepage:v1.13  # 2026-05-08 (v1.13.0)
 # Stays on the InfluxDB 2.x line. 3.x is a ground-up Rust rewrite (TSM ->
 # columnar Arrow/Parquet/DataFusion) on a separate track, NOT a version bump:
@@ -141,12 +141,6 @@ gitlab_runner_fleeting_aws_archive:
   aarch64:
     url: "https://gitlab.com/api/v4/projects/39457165/packages/generic/releases/v1.4.0/fleeting-plugin-aws-linux-arm64"
     sha256: "c7afbd01ed346f2e1819d750a86b29fce0774ea5f0f0d204f7dc133ca1f741d6"
-
-# HACS: Home Assistant custom-components manager. The archive is
-# arch-independent; the role unpacks it into the HA config dataset.
-homeassistant_hacs_archive:
-  url: "{{ mirror_github }}/hacs/integration/releases/download/2.0.5/hacs.zip"
-  sha256: "97be6b824a4f38e683728cc6dd72367f6b8bad0a43428b1b3b987a3087adf413"
 
 # Philips AirPurifier integration and its aioairctrl library, from forks that
 # confirm purifier commands (upstream kongo09/philips-airpurifier-coap v0.37,

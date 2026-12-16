@@ -32,17 +32,20 @@
       - python3
       - -c
       - |
-        import asyncio
         import importlib
         import os
+        import site
         import sys
 
-        from homeassistant.util.package import async_get_user_site, install_package
+        from homeassistant.util.package import install_package
 
         assert os.getuid() == {{ static_service_ids.homeassistant }}
         assert "UV_SYSTEM_PYTHON" not in os.environ
         assert os.environ["PYTHONUSERBASE"] == "/config/deps"
-        dependency_path = asyncio.run(async_get_user_site("/config/deps"))
+        # install_package targets the user site, which Python puts on sys.path
+        # at startup only once the directory exists.
+        dependency_path = site.getusersitepackages()
+        assert dependency_path.startswith("/config/deps/"), dependency_path
         if dependency_path not in sys.path:
             sys.path.insert(0, dependency_path)
         assert install_package("Unidecode>=1.3.6")
@@ -328,14 +331,14 @@
   changed_when: false
   become: true
 
-# Functional HACS check: grep HA's journal for the loader's "We found
-# a custom integration hacs" warning. That line fires when HA actually
-# discovers HACS at startup, proving: HACS files visible inside the
-# container, manifest.json parsed, integration registered with HA's
-# loader. Stronger than stat'ing the bind-mount the role just wrote.
-# --grep bounds journalctl's output so a long-running prod host
-# doesn't dump megabytes into stdout.
-- name: _verify | HA loader discovered HACS at startup
+# Functional custom-component check: grep HA's journal for the loader's "We
+# found a custom integration philips_airpurifier_coap" warning. That line
+# fires when HA's startup scan resolves the fork, proving: the files are
+# visible inside the container, manifest.json parsed, and the loader accepted
+# the domain. Stronger than stat'ing the bind-mount the role just wrote.
+# --grep bounds journalctl's output so a long-running prod host doesn't dump
+# megabytes into stdout.
+- name: _verify | HA loader discovered the Philips AirPurifier fork at startup
   command:
     argv:
       - journalctl
@@ -343,12 +346,12 @@
       - homeassistant
       - -b
       - --no-pager
-      - --grep=custom integration hacs
-  register: _homeassistant_hacs_loaded
+      - --grep=custom integration philips_airpurifier_coap
+  register: _homeassistant_philips_loaded
   changed_when: false
   retries: 30
   delay: 4
-  until: _homeassistant_hacs_loaded.stdout | length > 0
+  until: _homeassistant_philips_loaded.stdout | length > 0
   become: true
 
 # check_config only proves the button schema; the entity registry proves the

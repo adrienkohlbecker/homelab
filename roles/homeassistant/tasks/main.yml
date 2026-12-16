@@ -102,7 +102,7 @@
   loop:
     - /mnt/services/sqlite/homeassistant
     - /mnt/services/homeassistant/dashboards
-    - /mnt/services/homeassistant/custom_components/hacs
+    - /mnt/services/homeassistant/custom_components
     - /mnt/services/homeassistant/.storage
   tags:
     - homeassistant
@@ -268,49 +268,6 @@
   tags:
     - homeassistant
 
-# unarchive's zip codepath shells out to /usr/bin/unzip; ubuntu cloud
-# images don't ship it by default.
-- name: Install unzip
-  apt:
-    pkg: unzip
-    cache_valid_time: 3600
-  become: true
-  tags:
-    - homeassistant
-
-# Bootstrap HACS. Anything else HACS-installable is intentionally managed
-# via the HACS UI inside HA -- adding it twice double-loads its frontend
-# resources. Examples currently managed via HACS: thermal_comfort,
-# silam_pollen. The version, URL, and sha256 stay together so a bump
-# touches one place; the `creates:` sentinel + checksum-pinned download
-# give content-pinning without an on-disk version file.
-- name: Download HACS archive
-  get_url:
-    url: "{{ homeassistant_hacs_archive.url }}"
-    checksum: "sha256:{{ homeassistant_hacs_archive.sha256 }}"
-    dest: /var/cache/homeassistant_hacs.zip
-    mode: "0644"
-    owner: root
-    group: root
-  register: homeassistant_hacs_download
-  become: true
-  tags:
-    - homeassistant
-
-- name: Unpack HACS
-  when: not (ansible_check_mode and (homeassistant_user.changed or homeassistant_hacs_download.changed))
-  unarchive:
-    src: /var/cache/homeassistant_hacs.zip
-    remote_src: true
-    dest: /mnt/services/homeassistant/custom_components/hacs
-    creates: /mnt/services/homeassistant/custom_components/hacs/manifest.json
-    owner: homeassistant
-    group: homeassistant
-  register: homeassistant_hacs_unpack
-  become: true
-  tags:
-    - homeassistant
-
 - name: Pull homeassistant image
   import_role:
     name: podman
@@ -332,9 +289,9 @@
   tags:
     - homeassistant
 
-# HACS installs SILAM Pollen through the UI, so a fresh fixture may not have
-# it. Once present, keep its coordinator callback compatible with HA's
-# synchronous listener contract. The script accepts only the known upstream
+# The Marketplace installs SILAM Pollen through the UI, so a fresh fixture may
+# not have it. Once present, keep its coordinator callback compatible with
+# HA's synchronous listener contract. The script accepts only the known upstream
 # block or the already-fixed block and backs up the original on change.
 - name: Check for the SILAM Pollen integration
   stat:
@@ -359,9 +316,9 @@
 
 # The Philips AirPurifier integration and its aioairctrl library run from
 # patched forks that confirm purifier commands and recover silent connections.
-# HACS still lists the integration, so an update there installs upstream; the
-# version checks put the forks back on the next converge and leave a matching
-# install alone. Rationale and rollback: notes/philips_airpurifier_forks.md.
+# The Marketplace still lists the integration, so an update there installs
+# upstream; the version checks put the forks back on the next converge and
+# leave a matching install alone. Rationale and rollback: notes/philips_airpurifier_forks.md.
 - name: Download the Philips AirPurifier integration archive
   get_url:
     url: "{{ homeassistant_philips_airpurifier_archive.url }}"
@@ -511,7 +468,7 @@
 
 # The Philips integration provides the `pap:` icon set but lacks matching
 # glyphs for some dashboard air-quality metrics. Keep the additions outside the
-# HACS-managed source and restore them after integration updates.
+# Marketplace-managed source and restore them after integration updates.
 - name: Check for the Philips AirPurifier icon set
   stat:
     path: /mnt/services/homeassistant/custom_components/philips_airpurifier_coap/icons/pap
@@ -615,7 +572,7 @@
   vars:
     systemd_unit_args:
       src: homeassistant.service.j2
-      restart: "{{ homeassistant_conf.changed or homeassistant_hacs_unpack.changed or homeassistant_network_storage.changed or homeassistant_http_storage.changed or homeassistant_silam_pollen_patch.changed or homeassistant_philips_install.changed or homeassistant_aioairctrl_install.changed }}"
+      restart: "{{ homeassistant_conf.changed or homeassistant_network_storage.changed or homeassistant_http_storage.changed or homeassistant_silam_pollen_patch.changed or homeassistant_philips_install.changed or homeassistant_aioairctrl_install.changed }}"
   tags:
     - homeassistant
 
