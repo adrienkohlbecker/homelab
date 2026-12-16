@@ -70,14 +70,14 @@ homelab_gitlab_generic_packages_url: "{{ mirror_gitlab }}/api/v4/projects/830791
 
 # fan2go fan controller. No-nvml flavor: smaller, no NVIDIA dependency
 # (lab/pug have no GPUs).
-fan2go_version: "0.15.0"  # 2026-06-25
+fan2go_version: "0.16.0"  # 2026-11-12
 fan2go_artifacts:
   x86_64:
     url: "https://github.com/markusressel/fan2go/releases/download/{{ fan2go_version }}/fan2go-linux-amd64-no-nvml"
-    sha256: "7dd0c080d78cd30eb6e1252d5d8caffd91ce871a6729fb4118b5574ec54fd234"
+    sha256: "eb7e2deb77fda64ae647f381fbd0f74d1ed252d6f396ae2a42ea8e6b9670a358"
   aarch64:
     url: "https://github.com/markusressel/fan2go/releases/download/{{ fan2go_version }}/fan2go-linux-arm64-no-nvml"
-    sha256: "1ae24b86a77bbc84c228b75658ece7ea350448459fe2df731cd3b95e252d9966"
+    sha256: "a6839355408d9c9fdfa900cbe00180baec9f62f79b494bb88f2d082f9dacbd1e"
 
 # Official TUI for fan2go. Connects to the daemon's HTTP API over
 # loopback (api: enabled: true required in the per-host fan2go.yaml).
