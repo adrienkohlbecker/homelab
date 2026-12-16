@@ -1,0 +1,42 @@
+---
+# Operator tools for the media library: MKVToolNix for header edits and
+# remuxes, and media_audit, a read-only report of direct-play risks, track
+# flags, and Sonarr/Radarr drift (run it with `mise run media:audit`).
+- name: Install MKVToolNix
+  apt:
+    pkg: mkvtoolnix
+    install_recommends: false
+    cache_valid_time: 3600
+  become: true
+  tags:
+    - media_tools
+
+- name: Install media_audit
+  copy:
+    src: media_audit.py
+    dest: /usr/local/sbin/media_audit
+    owner: root
+    group: root
+    mode: "0755"
+    backup: true
+    validate: python3 -m py_compile %s
+  become: true
+  tags:
+    - media_tools
+
+- name: Write media_audit config
+  copy:
+    dest: /etc/media_audit.json
+    content: "{{ media_tools_audit_config | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: python3 -m json.tool %s
+  vars:
+    media_tools_audit_config:
+      sonarr: "http://127.0.0.1:{{ service_ports.sonarr }}/api/v3"
+      radarr: "http://127.0.0.1:{{ service_ports.radarr }}/api/v3"
+  become: true
+  tags:
+    - media_tools

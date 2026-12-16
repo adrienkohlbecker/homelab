@@ -1,0 +1,47 @@
+---
+- name: Write a sample subtitle
+  copy:
+    dest: /tmp/media_tools_verify.srt
+    content: |
+      1
+      00:00:01,000 --> 00:00:02,000
+      verify
+    mode: "0644"
+  tags:
+    - media_tools
+
+- name: Mux, retag, and read back a Matroska file
+  shell:
+    cmd: |
+      set -euo pipefail
+      mkvmerge --quiet -o /tmp/media_tools_verify.mkv /tmp/media_tools_verify.srt
+      mkvpropedit --quiet /tmp/media_tools_verify.mkv --edit track:s1 --set language=fre --set flag-default=0
+      mkvmerge -J /tmp/media_tools_verify.mkv
+    executable: /bin/bash
+  register: media_tools_verify_mkv
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: MKVToolNix applied the header edits
+  assert:
+    that:
+      - (media_tools_verify_mkv.stdout | from_json).container.type == 'Matroska'
+      - (media_tools_verify_mkv.stdout | from_json).tracks[0].properties.language == 'fre'
+      - not (media_tools_verify_mkv.stdout | from_json).tracks[0].properties.default_track
+  tags:
+    - media_tools
+
+- name: Media_audit starts under the host python
+  command: /usr/local/sbin/media_audit --help
+  register: media_tools_verify_help
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Media_audit lists its options
+  assert:
+    that:
+      - "'--measure-fps' in media_tools_verify_help.stdout"
+  tags:
+    - media_tools

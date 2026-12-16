@@ -103,6 +103,7 @@
     - bazarr
     - lidarr
     - seerr
+    - media_tools
     - gitea
     - homelab_ci
     - transmission

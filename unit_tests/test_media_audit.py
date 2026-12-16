@@ -1,4 +1,4 @@
-"""Unit tests for mise-tasks/media/audit.py."""
+"""Unit tests for roles/media_tools/files/media_audit.py."""
 
 import json
 import sqlite3
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import load_repo_module
 
-audit = load_repo_module("mise-tasks/media/audit.py", name="media_audit")
+audit = load_repo_module("roles/media_tools/files/media_audit.py", name="media_audit")
 
 SCHEMA = """
 create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
@@ -166,18 +166,15 @@ def test_orphan_trickplay_lists_folders_with_stale_previews(tmp_path: Path) -> N
     assert audit.orphan_trickplay(str(tmp_path)) == ["Movies/Film: 2"]
 
 
-def ebml(element_id: int, payload: bytes) -> bytes:
-    assert len(payload) < 127
-    return element_id.to_bytes((element_id.bit_length() + 7) // 8, "big") + bytes([0x80 | len(payload)]) + payload
-
-
 @pytest.mark.parametrize("duration", [41708333, None])
-def test_matroska_video_default_duration(tmp_path: Path, duration: int | None) -> None:
-    video = ebml(0x83, b"\x01") + (ebml(0x23E383, duration.to_bytes(4, "big")) if duration else b"")
-    tracks = ebml(0xAE, ebml(0x83, b"\x02") + ebml(0x23E383, b"\x01")) + ebml(0xAE, video)
-    path = tmp_path / "a.mkv"
-    path.write_bytes(ebml(0x1A45DFA3, b"") + ebml(0x18538067, ebml(0x1654AE6B, tracks)))
-    assert audit.matroska_video_default_duration(str(path)) == duration
+def test_video_default_duration_reads_the_first_video_track(duration: int | None) -> None:
+    video = {"type": "video", "properties": {"default_duration": duration} if duration else {}}
+    info = {"tracks": [{"type": "audio", "properties": {"default_duration": 21333333}}, video]}
+    assert audit.video_default_duration(info) == duration
+
+
+def test_video_default_duration_without_video() -> None:
+    assert audit.video_default_duration({"tracks": []}) is None
 
 
 def journal_line(event: dict[str, str] | None) -> str:

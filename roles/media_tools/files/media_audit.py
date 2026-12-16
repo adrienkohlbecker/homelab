@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-# [MISE] description="Read-only audit of the Jellyfin library on lab: direct-play risks, track flags, original-language audio, Sonarr/Radarr drift, metadata gaps, recent transcodes"
-# [USAGE] flag "--host <host>" help="ssh destination running Jellyfin, Sonarr and Radarr" default="lab"
-# [USAGE] flag "--since <since>" help="journalctl --since window for the transcode and client history" default="30 days ago"
-# [USAGE] flag "--subtitle-languages <langs>" help="Comma-separated ISO 639-2 subtitle languages allowed to be default or forced" default="eng,fre"
-# [USAGE] flag "--limit <limit>" help="Lines shown per section (0 = all)" default="15"
-# [USAGE] flag "--measure-fps" help="Measure the real frame rate of files with an unusual one (reads every video packet; slow)"
 """Read-only audit of the Jellyfin library for issues that cost a direct play.
 
-Run on the workstation, the script ships itself over ssh and reruns as
-`sudo python3 - --remote` on the media host, so the remote half is stdlib only
-and installs nothing. It reads:
+Runs as root on the media host (`mise run media:audit` from a workstation).
+It reads:
 
 - the Jellyfin database (opened read-only) for codecs, Dolby Vision
   configuration, frame rates, track flags, and metadata;
@@ -27,7 +20,6 @@ import collections
 import json
 import os
 import re
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -35,13 +27,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 JELLYFIN_DB = "/mnt/services/jellyfin/data/jellyfin.db"
-ARR = {
-    "sonarr": ("/mnt/services/sonarr/config.xml", "http://127.0.0.1:8989/api/v3"),
-    "radarr": ("/mnt/services/radarr/config.xml", "http://127.0.0.1:7878/api/v3"),
-}
+# Written by the media_tools role from service_ports: {"sonarr": <api base URL>, "radarr": ...}.
+CONFIG = "/etc/media_audit.json"
 # Jellyfin, Sonarr and Radarr all bind the host's media tree at /media.
 CONTAINER_MEDIA, HOST_MEDIA = "/media/", "/mnt/media/"
 FFPROBE = ["podman", "exec", "jellyfin", "/usr/lib/jellyfin-ffmpeg/ffprobe"]
@@ -291,8 +281,9 @@ def original_language_findings(
 # --- Sonarr / Radarr --------------------------------------------------------
 
 
-def arr_get(service: str, path: str) -> Any:
-    config, base = ARR[service]
+def arr_get(service: str, base: str, path: str) -> Any:
+    """GET a Sonarr/Radarr API path, reading the key from the service's config.xml."""
+    config = f"/mnt/services/{service}/config.xml"
     key = ET.parse(config).findtext("ApiKey")
     if not key:
         raise RuntimeError(f"{config} has no ApiKey")
@@ -315,10 +306,13 @@ class ArrLibrary:
         self.files = set(self.movie_language) | set(episode_files)
 
     @classmethod
-    def fetch(cls) -> ArrLibrary:
-        series = arr_get("sonarr", "/series")
-        episode_files = [f["path"] for s in series for f in arr_get("sonarr", f"/episodefile?seriesId={s['id']}")]
-        return cls(arr_get("radarr", "/movie"), series, episode_files)
+    def fetch(cls, urls: dict[str, str]) -> ArrLibrary:
+        sonarr, radarr = urls["sonarr"], urls["radarr"]
+        series = arr_get("sonarr", sonarr, "/series")
+        episode_files = [
+            f["path"] for s in series for f in arr_get("sonarr", sonarr, f"/episodefile?seriesId={s['id']}")
+        ]
+        return cls(arr_get("radarr", radarr, "/movie"), series, episode_files)
 
     def original_language(self, path: str) -> str | None:
         if path in self.movie_language:
@@ -390,56 +384,15 @@ def orphan_trickplay(root: str) -> list[str]:
 # --- Frame rate measurement -------------------------------------------------
 
 
-def _read_vint(f: BinaryIO, keep_marker: bool) -> tuple[int, bool]:
-    first = f.read(1)
-    if not first:
-        raise EOFError
-    length = next((n for n in range(1, 9) if first[0] & (0x80 >> (n - 1))), 0)
-    if not length:
-        raise ValueError(f"bad EBML vint at {f.tell() - 1}")
-    value = first[0] if keep_marker else first[0] & (0xFF >> length)
-    for byte in f.read(length - 1):
-        value = (value << 8) | byte
-    return value, not keep_marker and value == (1 << (7 * length)) - 1
+def video_default_duration(info: dict[str, Any]) -> int | None:
+    """DefaultDuration (ns) of the first video track in `mkvmerge -J` output, None when unset."""
+    video = next((t for t in info.get("tracks", []) if t["type"] == "video"), None)
+    return video["properties"].get("default_duration") if video else None
 
 
-def _children(f: BinaryIO, end: int) -> Iterator[tuple[int, int, int]]:
-    while f.tell() < end:
-        element, _ = _read_vint(f, keep_marker=True)
-        size, unknown = _read_vint(f, keep_marker=False)
-        start = f.tell()
-        stop = end if unknown else start + size
-        yield element, start, stop
-        f.seek(start if unknown else stop)
-
-
-def matroska_video_default_duration(path: str) -> int | None:
-    """DefaultDuration (ns) of the first Matroska video track, None when unset."""
-    segment, tracks, track_entry, track_type, default_duration = 0x18538067, 0x1654AE6B, 0xAE, 0x83, 0x23E383
-    with open(path, "rb") as f:
-        for element, start, stop in _children(f, os.fstat(f.fileno()).st_size):
-            if element != segment:
-                continue
-            f.seek(start)
-            for child, c_start, c_stop in _children(f, stop):
-                if child != tracks:
-                    continue
-                f.seek(c_start)
-                for entry, e_start, e_stop in _children(f, c_stop):
-                    if entry != track_entry:
-                        continue
-                    fields = {}
-                    f.seek(e_start)
-                    for field, f_start, f_stop in _children(f, e_stop):
-                        if field in (track_type, default_duration):
-                            here = f.tell()
-                            f.seek(f_start)
-                            fields[field] = int.from_bytes(f.read(f_stop - f_start), "big")
-                            f.seek(here)
-                    if fields.get(track_type) == 1:
-                        return fields.get(default_duration)
-            return None
-    return None
+def matroska_info(path: str) -> dict[str, Any]:
+    out = subprocess.run(["mkvmerge", "-J", path], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
 
 
 def measured_fps(path: str) -> float:
@@ -462,7 +415,7 @@ def fps_findings(conn: sqlite3.Connection) -> list[str]:
         num, den = min(STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
         line = f"{title}: declared {declared:.3f}, measured {measured:.3f} (~{num}/{den})"
         if path.lower().endswith(".mkv"):
-            current = matroska_video_default_duration(host_path(path))
+            current = video_default_duration(matroska_info(host_path(path)))
             line += f", DefaultDuration {current or 'unset'}"
             line += f" -> mkvpropedit --edit track:v1 --set default-duration={round(1e9 * den / num)}"
         else:
@@ -546,7 +499,8 @@ def audit(args: argparse.Namespace) -> None:
     if args.measure_fps:
         print_section("fps_measured", "Measured frame rate of the odd_fps files", fps_findings(conn), args.limit)
 
-    arr = ArrLibrary.fetch()
+    with open(CONFIG) as config:
+        arr = ArrLibrary.fetch(json.load(config))
     jellyfin_paths = dict(conn.execute("select Path, Show from items"))
     language = original_language_findings(audio_tracks(conn), arr.original_language)
     print_section(
@@ -582,29 +536,29 @@ def audit(args: argparse.Namespace) -> None:
     print_section("clients", f"Playback sessions by client since {args.since}", history["clients"], 0)
 
 
-def forward(args: argparse.Namespace) -> int:
-    """Rerun this file as root on the media host, streaming its report."""
-    remote = ["sudo", "python3", "-", "--remote", "--since", args.since, "--limit", str(args.limit)]
-    remote += ["--subtitle-languages", args.subtitle_languages] + (["--measure-fps"] if args.measure_fps else [])
-    with open(__file__, "rb") as source:
-        return subprocess.run(["ssh", args.host, shlex.join(remote)], stdin=source, check=False).returncode
-
-
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default="lab")
-    parser.add_argument("--since", default="30 days ago")
-    parser.add_argument("--subtitle-languages", default="eng,fre")
-    parser.add_argument("--limit", type=int, default=15)
-    parser.add_argument("--measure-fps", action="store_true")
-    parser.add_argument("--remote", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--since", default="30 days ago", help="journalctl --since window for the transcode and client history"
+    )
+    parser.add_argument(
+        "--subtitle-languages",
+        default="eng,fre",
+        help="comma-separated ISO 639-2 subtitle languages allowed to be default or forced",
+    )
+    parser.add_argument("--limit", type=int, default=15, help="lines shown per section (0 = all)")
+    parser.add_argument(
+        "--measure-fps",
+        action="store_true",
+        help="measure the real frame rate of files with an unusual one (reads every video packet; slow)",
+    )
     return parser.parse_args(argv)
 
 
 def main() -> int:
     args = parse_args(sys.argv[1:])
-    if not args.remote:
-        return forward(args)
+    if os.geteuid() != 0:
+        sys.exit("media_audit: run as root (it reads the Jellyfin database and the Sonarr/Radarr API keys)")
     audit(args)
     return 0
 
