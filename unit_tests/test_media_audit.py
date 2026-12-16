@@ -182,6 +182,7 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["audio_codec"] == ["vorbis: 1 items -- e.g. Dubbed"]
     assert result["foreign_subs"] == ["Dubbed: chi forced x1"]
     assert result["same_language_forced_subs"] == ["Dovi: eng x1", "Dubbed: fra x1"]
+    assert result["same_language_default_subs"] == ['Dovi -- eng PGSSUB "English (SDH)"']
     assert result["ass_subs"] == ["Anime: 3"]
     assert result["container"] == ["Dubbed: avi x1"]
     assert result["hi_unflagged_embedded"] == ['Dubbed: eng "English [SDH]" x1']
@@ -685,17 +686,38 @@ def test_jellyfin_audio_prefers_the_original_language() -> None:
     assert audit.jellyfin_audio([], "eng") is None
 
 
+DEFAULT, ALWAYS, ONLY_FORCED, NONE, SMART = range(5)
+
+
 def test_jellyfin_default_subtitle_follows_default_mode() -> None:
     eng_default = stream("sub", "eng", "default")
     fre_sidecar, eng_sidecar = stream("sub", "fre", "external"), stream("sub", "eng", "external")
     # Any sidecar beats an embedded default; among sidecars the user's language wins.
-    assert audit.jellyfin_default_subtitle([eng_default, fre_sidecar], {"eng"}) is fre_sidecar
-    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], {"eng"}) is eng_sidecar
-    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], set()) is fre_sidecar
+    assert audit.jellyfin_default_subtitle([eng_default, fre_sidecar], {"eng"}, DEFAULT, "eng") is fre_sidecar
+    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], {"eng"}, DEFAULT, "eng") is eng_sidecar
+    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], set(), DEFAULT, "eng") is fre_sidecar
     # Embedded tracks need a default or forced flag.
     forced, full = stream("sub", "eng", "forced"), stream("sub", "eng")
-    assert audit.jellyfin_default_subtitle([full, forced], {"eng"}) is forced
-    assert audit.jellyfin_default_subtitle([full], {"eng"}) is None
+    assert audit.jellyfin_default_subtitle([full, forced], {"eng"}, DEFAULT, "eng") is forced
+    assert audit.jellyfin_default_subtitle([full], {"eng"}, DEFAULT, "eng") is None
+
+
+def test_jellyfin_default_subtitle_follows_language_modes() -> None:
+    eng_forced, eng_full, fre_full = (
+        stream("sub", "eng", "forced"),
+        stream("sub", "eng"),
+        stream("sub", "fre", "external"),
+    )
+    subs = [eng_forced, eng_full, fre_full]
+    # Always: a full track in the user's language whatever the audio, else a forced one.
+    assert audit.jellyfin_default_subtitle(subs, {"eng"}, ALWAYS, "fre") is eng_full
+    assert audit.jellyfin_default_subtitle([eng_forced], {"eng"}, ALWAYS, "eng") is eng_forced
+    # Smart: the user's language when the audio is in another one, else forced only.
+    assert audit.jellyfin_default_subtitle(subs, {"eng"}, SMART, "fre") is eng_full
+    assert audit.jellyfin_default_subtitle(subs, {"eng"}, SMART, "eng") is eng_forced
+    assert audit.jellyfin_default_subtitle(subs, {"fre"}, SMART, "fre") is None
+    assert audit.jellyfin_default_subtitle(subs, {"eng"}, ONLY_FORCED, "fre") is eng_forced
+    assert audit.jellyfin_default_subtitle(subs, {"eng"}, NONE, "fre") is None
 
 
 @pytest.mark.parametrize(
@@ -713,7 +735,7 @@ def test_jellyfin_default_subtitle_follows_default_mode() -> None:
     ],
 )  # fmt: skip
 def test_subtitle_policy_problem(streams: list[Any], expected: str | None) -> None:
-    assert audit.subtitle_policy_problem(streams, None, {"eng"}) == expected
+    assert audit.subtitle_policy_problem(streams, None, {"eng"}, DEFAULT) == expected
 
 
 def test_subtitle_policy_findings_counts_per_show(tmp_path: Path) -> None:
@@ -732,6 +754,6 @@ def test_subtitle_policy_findings_counts_per_show(tmp_path: Path) -> None:
             " ('a', 0, 'eng'), ('b', 0, 'eng'), ('c', 4, 'fre')"
         )
     assert audit.subtitle_policy_findings(audit.connect(str(path))) == [
-        "c: subtitle mode Smart, not Default; not checked",
-        "Bref: fre audio plays eng sidecar, wants fre x2",
+        "[a, b: Default eng] Bref: fre audio plays eng sidecar, wants fre x2",
+        "[c: Smart fre] Bref: fre audio plays none, wants fre x2",
     ]

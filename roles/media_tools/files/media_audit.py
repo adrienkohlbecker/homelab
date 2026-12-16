@@ -222,6 +222,13 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
         where s.IsExternal = 0 and (s.IsDefault = 1 or s.IsForced = 1)
           and s.Lang not in (select value from json_each(:keep_subs))
         group by i.Show, s.Lang, s.IsForced order by count(*) desc"""),
+    ("same_language_default_subs", "Full subtitle flagged default in the default audio's language"
+                                   " (Jellyfin's Default subtitle mode turns it on for every playback)",
+     """select i.Title || ' -- ' || group_concat(s.Lang || ' ' || s.Codec || coalesce(' "' || s.Title || '"', ''), ', ')
+        from items i join s on s.ItemId = i.Id
+        where s.IsDefault = 1 and coalesce(s.IsForced, 0) = 0 and s.Lang != 'und'
+          and exists (select 1 from a where a.ItemId = i.Id and a.IsDefault = 1 and norm_lang(a.Lang) = norm_lang(s.Lang))
+        group by i.Id order by 1"""),
     ("same_language_forced_subs", "Forced subtitle in the default audio's language (informational: usually translates"
                                   " foreign-language dialogue; one as long as the full track is likely mis-flagged)",
      """select i.Show || ': ' || s.Lang || ' x' || count(distinct i.Id)
@@ -412,12 +419,12 @@ def metadata_language_findings(
 
 # --- Subtitle policy ------------------------------------------------------------
 # The household's rule: subtitles always on, French with French audio and
-# English with any other. No Jellyfin user setting says that (Always and Smart
-# each miss one half), so users stay in Default mode and the files' flags and
-# sidecars have to make Jellyfin's pick come out right. The functions below
-# mirror Jellyfin 12.4's MediaSourceManager.SetDefaultAudioStreamIndex (for
-# users on original-language audio without the default-track override) and
-# MediaStreamSelector.GetDefaultSubtitleStreamIndex (Default mode).
+# English with any other. The rule belongs to the users' settings, not the
+# files (same_language_default_subs keeps files neutral), so this check reports
+# what each user's settings make Jellyfin pick. The functions below mirror
+# Jellyfin 12.4's MediaSourceManager.SetDefaultAudioStreamIndex (for users on
+# original-language audio without the default-track override) and
+# MediaStreamSelector.GetDefaultSubtitleStreamIndex.
 
 UNDEFINED_LANGUAGES = {"", "und", "unknown", "undetermined", "mul", "zxx"}
 # Jellyfin's SubtitlePlaybackMode enum, as the Users table stores it.
@@ -454,14 +461,22 @@ def jellyfin_audio(streams: list[Stream], original_language: str | None) -> Stre
     )
 
 
-def jellyfin_default_subtitle(streams: list[Stream], preferred: set[str]) -> Stream | None:
-    """The subtitle Jellyfin's Default mode turns on: external first, then flagged default, then forced.
+def jellyfin_default_subtitle(
+    streams: list[Stream], preferred: set[str], mode: int, audio_language: str
+) -> Stream | None:
+    """The subtitle Jellyfin turns on for a user's subtitle mode (SUBTITLE_MODES) and language.
 
-    preferred holds the user's subtitle language (empty: any language).
+    preferred holds the user's subtitle language (empty: any language);
+    audio_language is the language of the audio that plays, which Smart mode
+    compares with it.
     """
 
     def matches(s: Stream) -> bool:
         return not preferred or s.language in preferred
+
+    def only_forced() -> Stream | None:
+        forced = [s for s in ranked if s.forced and (matches(s) or s.language in UNDEFINED_LANGUAGES)]
+        return max(forced, key=lambda s: (matches(s), s.language in UNDEFINED_LANGUAGES), default=None)
 
     ranked = sorted(
         (s for s in streams if s.kind == 2),
@@ -471,7 +486,17 @@ def jellyfin_default_subtitle(streams: list[Stream], preferred: set[str]) -> Str
         ),
         reverse=True,  # Python's sort stays stable in reverse, like LINQ's OrderByDescending
     )  # fmt: skip
-    return next((s for s in ranked if s.external or s.default or s.forced), None)
+    match SUBTITLE_MODES.get(mode):
+        case "Default":
+            return next((s for s in ranked if s.external or s.default or s.forced), None)
+        case "Smart" if audio_language not in preferred:
+            return next((s for s in ranked if matches(s)), None)
+        case "Always":
+            return next((s for s in ranked if not s.forced and matches(s)), None) or only_forced()
+        case "Smart" | "OnlyForced":
+            return only_forced()
+        case _:
+            return None
 
 
 def policy_language(audio_language: str) -> str:
@@ -486,8 +511,10 @@ def describe_stream(stream: Stream | None) -> str:
     return f"{stream.language} {kind}" + (" forced" if stream.forced else "")
 
 
-def subtitle_policy_problem(streams: list[Stream], original_language: str | None, preferred: set[str]) -> str | None:
-    """How Jellyfin's automatic subtitle misses the household rule for one item, or None.
+def subtitle_policy_problem(
+    streams: list[Stream], original_language: str | None, preferred: set[str], mode: int
+) -> str | None:
+    """How the subtitle Jellyfin turns on for these user settings misses the household rule, or None.
 
     Items whose played audio is untagged are skipped: untagged_audio reports them.
     """
@@ -495,7 +522,7 @@ def subtitle_policy_problem(streams: list[Stream], original_language: str | None
     if audio is None or audio.language in UNDEFINED_LANGUAGES:
         return None
     want = policy_language(audio.language)
-    chosen = jellyfin_default_subtitle(streams, preferred)
+    chosen = jellyfin_default_subtitle(streams, preferred, mode, audio.language)
     if chosen and not chosen.forced and chosen.language == want:
         return None
     available = any(s.kind == 2 and not s.forced and s.language == want for s in streams)
@@ -524,29 +551,26 @@ def policy_items(conn: sqlite3.Connection) -> Iterator[tuple[str, str | None, li
 
 
 def subtitle_policy_findings(conn: sqlite3.Connection) -> list[str]:
-    """Shows whose automatic subtitle breaks the household rule, counted per show and problem.
+    """Shows where a user's subtitle settings break the household rule, counted per show and problem.
 
-    Evaluated for the subtitle language of each user in Default mode (users
-    in other modes are listed as such: the rule assumes Default). A subtitle
-    a user picked by hand is remembered per item and is not modelled.
+    Users sharing the same mode and language are evaluated once. A subtitle a
+    user picked by hand is remembered per item and is not modelled.
     """
-    users = conn.execute("select Username, SubtitleMode, SubtitleLanguagePreference from Users order by Username")
-    preferences: dict[str, list[str]] = {}
-    lines = []
-    for user, mode, language in users:
-        if mode != 0:
-            lines.append(f"{user}: subtitle mode {SUBTITLE_MODES.get(mode, mode)}, not Default; not checked")
-        else:
-            preferences.setdefault(normalise_language(language) if language else "", []).append(user)
+    settings: dict[tuple[int, str], list[str]] = {}
+    for user, mode, language in conn.execute(
+        "select Username, SubtitleMode, SubtitleLanguagePreference from Users order by Username"
+    ):
+        settings.setdefault((mode, normalise_language(language) if language else ""), []).append(user)
     items = list(policy_items(conn))
-    for preferred, names in sorted(preferences.items()):
+    lines = []
+    for (mode, preferred), names in sorted(settings.items()):
         counts = collections.Counter(
             (show, problem)
             for show, original, streams in items
-            if (problem := subtitle_policy_problem(streams, original, {preferred} if preferred else set()))
+            if (problem := subtitle_policy_problem(streams, original, {preferred} - {""}, mode))
         )
-        prefix = f"[{', '.join(names)}] " if len(preferences) > 1 else ""
-        lines += [f"{prefix}{show}: {problem} x{n}" for (show, problem), n in counts.most_common()]
+        label = f"[{', '.join(names)}: {SUBTITLE_MODES.get(mode, mode)} {preferred or 'any language'}]"
+        lines += [f"{label} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()]
     return lines
 
 
@@ -1356,8 +1380,8 @@ CHECKS: list[Check] = [
     *(Check(key, title, sql_check(query)) for key, title, query in SQL_CHECKS),
     Check("playback_settings", "Jellyfin users' track selection (media_fix users sets the audio part)",
           lambda ctx: playback_settings(ctx.conn), full=True),
-    Check("subtitle_policy", "Subtitle Jellyfin turns on is not French with French audio and English otherwise"
-                             " (sidecars win over embedded tracks, then default flags, then the user's language)",
+    Check("subtitle_policy", "Subtitle a user's settings turn on is not French with French audio and English"
+                             " otherwise, per [users: subtitle mode and language]",
           lambda ctx: subtitle_policy_findings(ctx.conn)),
     Check("fps_measured", "Measured frame rate of the odd_fps files (--measure-fps)",
           lambda ctx: fps_findings(ctx.conn), opt_in=True),
