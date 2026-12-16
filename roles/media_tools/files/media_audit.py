@@ -748,6 +748,54 @@ def hi_only_subtitles(base: str, languages: list[str]) -> list[tuple[BazarrItem,
     ]
 
 
+class BazarrTitle(NamedTuple):
+    """A Bazarr series or movie: its API endpoint and id field, and its container path."""
+
+    endpoint: str  # "/series" or "/movies"
+    id_field: str  # "seriesid" or "radarrid"
+    id: int
+    title: str
+    path: str
+    profile_id: int | None
+
+    def covers(self, item_path: str) -> bool:
+        return item_path == self.path if self.endpoint == "/movies" else item_path.startswith(self.path + "/")
+
+
+def bazarr_titles(base: str) -> list[BazarrTitle]:
+    series = bazarr_request(base, "/series?start=0&length=-1")["data"]
+    movies = bazarr_request(base, "/movies?start=0&length=-1")["data"]
+    return [
+        *(
+            BazarrTitle("/series", "seriesid", s["sonarrSeriesId"], s["title"], s["path"], s["profileId"])
+            for s in series
+        ),
+        *(BazarrTitle("/movies", "radarrid", m["radarrId"], m["title"], m["path"], m["profileId"]) for m in movies),
+    ]
+
+
+def bazarr_profile_id(base: str, name: str) -> int:
+    for profile in bazarr_request(base, "/system/languages/profiles"):
+        if profile["name"] == name:
+            return profile["profileId"]
+    raise RuntimeError(
+        f'Bazarr has no language profile named "{name}": create it with French only in Settings > Languages'
+        " (notes: runbooks/bazarr_config.md), or pass --bazarr-profile"
+    )
+
+
+def french_titles(titles: list[BazarrTitle], items: list[PolicyItem]) -> tuple[list[BazarrTitle], list[str]]:
+    """The Bazarr titles whose every item plays French audio, and notes on those only some of whose items do."""
+    french, notes = [], []
+    for title in titles:
+        plays = [plays_french(item) for item in items if title.covers(item.path)]
+        if plays and all(plays):
+            french.append(title)
+        elif any(plays):
+            notes.append(f"{title.title}: {sum(plays)} of {len(plays)} items play French; Bazarr profile left alone")
+    return french, notes
+
+
 # --- Sonarr / Radarr --------------------------------------------------------
 
 

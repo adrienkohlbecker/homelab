@@ -609,7 +609,7 @@ def item(path: str, audio: str, *subs: Any) -> Any:
 
 
 def bazarr_title(endpoint: str, id: int, path: str, profile: int | None = 1) -> Any:
-    return fix.BazarrTitle(
+    return audit.BazarrTitle(
         endpoint, {"/series": "seriesid", "/movies": "radarrid"}[endpoint], id, f"t{id}", path, profile
     )
 
@@ -629,7 +629,7 @@ def test_french_titles_need_every_item_to_play_french() -> None:
         bazarr_title("/series", 3, "/media/TV/Bre"),  # a prefix of another series' path
         bazarr_title("/movies", 4, "/media/Movies/Film/film.mkv"),
     ]
-    french, notes = fix.french_titles(titles, items)
+    french, notes = audit.french_titles(titles, items)
     assert [t.id for t in french] == [1, 4]
     assert notes == ["t2: 1 of 2 items play French; Bazarr profile left alone"]
 
