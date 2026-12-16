@@ -62,6 +62,10 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_item(db, "Patched", Name="Dovi")
         add_stream(db, "Patched", 0, 1, "hevc", RealFrameRate=24.0, DvProfile=8, DvBlSignalCompatibilityId=6)
         add_stream(db, "Patched", 1, 0, "truehd", Language="eng", IsDefault=1)
+        add_stream(
+            db, "Patched", 2, 2, "PGSSUB", Language="eng", Title="English (SDH)", IsDefault=1, IsHearingImpaired=1
+        )
+        add_stream(db, "Patched", 3, 2, "subrip", Language="eng", Title="Forced", IsDefault=1, IsForced=1)
 
         for episode, title in ((1, "Pilot"), (1, "Pilot again"), (2, "")):
             item_id = f"Anime{episode}{title}"
@@ -106,7 +110,7 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["odd_fps"] == ["Anime: 23.810 fps x3"]
     assert result["audio_codec"] == ["vorbis: 1 items -- e.g. Dubbed"]
     assert result["foreign_subs"] == ["Dubbed: chi forced x1"]
-    assert result["image_subs_default"] == ["Dubbed: 1"]
+    assert result["same_language_default_subs"] == ['Dovi -- eng PGSSUB "English (SDH)"']
     assert result["ass_subs"] == ["Anime: 3"]
     assert result["container"] == ["Dubbed: avi x1"]
     assert result["hi_unflagged_embedded"] == ['Dubbed: eng "English [SDH]" x1']

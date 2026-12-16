@@ -187,11 +187,14 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
         where s.IsExternal = 0 and (s.IsDefault = 1 or s.IsForced = 1)
           and s.Lang not in (select value from json_each(:keep_subs))
         group by i.Show, s.Lang, s.IsForced order by count(*) desc"""),
-    ("image_subs_default", "Default or forced image subtitle (PGS/VobSub burn in on clients that cannot render them)",
-     f"""select i.Show || ': ' || count(distinct i.Id) from items i join s on s.ItemId = i.Id
-         where s.IsExternal = 0 and lower(s.Codec) in {IMAGE_SUBS} and (s.IsDefault = 1 or s.IsForced = 1)
-         group by i.Show order by count(distinct i.Id) desc"""),
-    ("ass_subs", "Styled ASS/SSA subtitles (burn in on clients without libass)",
+    ("same_language_default_subs", "Full subtitle flagged default in the default audio's language"
+                                   " (Jellyfin's Default subtitle mode turns it on for every playback)",
+     """select i.Title || ' -- ' || group_concat(s.Lang || ' ' || s.Codec || coalesce(' "' || s.Title || '"', ''), ', ')
+        from items i join s on s.ItemId = i.Id join a on a.ItemId = i.Id and a.IsDefault = 1
+        where s.IsDefault = 1 and coalesce(s.IsForced, 0) = 0 and s.Lang != 'und'
+          and norm_lang(s.Lang) = norm_lang(a.Lang)
+        group by i.Id order by 1"""),
+    ("ass_subs", "Styled ASS/SSA subtitles (informational: a client without libass burns them in, which transcodes)",
      """select i.Show || ': ' || count(distinct i.Id) from items i join s on s.ItemId = i.Id
         where lower(s.Codec) in ('ass', 'ssa') group by i.Show order by count(distinct i.Id) desc"""),
     ("hi_unflagged_embedded", "Embedded subtitle titled SDH/HI/CC without the hearing-impaired flag"
@@ -243,6 +246,7 @@ def connect(path: str) -> sqlite3.Connection:
     """Open the Jellyfin database read-only, with the audit's temp views and SQL functions."""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.create_function("is_hi_track_title", 1, is_hi_track_title, deterministic=True)
+    conn.create_function("norm_lang", 1, normalise_language, deterministic=True)
     conn.executescript(VIEWS)
     return conn
 
