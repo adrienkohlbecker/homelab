@@ -55,6 +55,62 @@
   tags:
     - media_tools
 
+# media_fix drop_english_subs picks English tracks from mkvmerge -J, BCP 47
+# tags first, and saves them with mkvextract before removing them: run its
+# own code on a real file, so a change in either tool fails here.
+- name: Build a Matroska file with English and French subtitles
+  shell:
+    cmd: |
+      set -euo pipefail
+      rm -rf /tmp/media_tools_verify_media /tmp/media_tools_verify_backups
+      mkdir -p /tmp/media_tools_verify_media/TV/Show
+      mkvmerge --quiet -o /tmp/media_tools_verify_media/TV/Show/e1.mkv --language 0:fr /tmp/media_tools_verify.srt --language 0:en-US /tmp/media_tools_verify.srt
+    executable: /bin/bash
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Write the drop_english_subs backup driver
+  copy:
+    dest: /tmp/media_tools_verify_backup.py
+    content: |
+      import json
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, "/opt/media_tools")
+      import media_audit as audit
+      import media_fix as fix
+
+      root = Path("/tmp/media_tools_verify_media")
+      audit.HOST_MEDIA = f"{root}/"
+      fix.SUBTITLE_BACKUPS = Path("/tmp/media_tools_verify_backups")
+      source = root / "TV/Show/e1.mkv"
+      identity = fix.regular_file(source)
+      info = json.loads(fix.mkv("mkvmerge", "-J", str(source)))
+      ids = fix.english_track_ids(info)
+      saved = fix.backup_tracks(source, fix.track_backups(source, info, ids), identity)
+      print(json.dumps({"ids": ids, "saved": {p.name: p.read_text() for p in saved}}))
+    mode: "0644"
+  tags:
+    - media_tools
+
+- name: Pick and save the English track with media_fix
+  command: python3 /tmp/media_tools_verify_backup.py
+  register: media_tools_verify_backup
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Only the English track was picked, and its backup holds the subtitle
+  assert:
+    that:
+      - (media_tools_verify_backup.stdout | from_json).ids == [1]
+      - (media_tools_verify_backup.stdout | from_json).saved | list == ['e1.track1.eng.srt']
+      - "'verify' in (media_tools_verify_backup.stdout | from_json).saved['e1.track1.eng.srt']"
+  tags:
+    - media_tools
+
 - name: Media_audit starts under the host python
   command: /usr/local/sbin/media_audit --help
   register: media_tools_verify_help
