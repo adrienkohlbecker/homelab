@@ -959,15 +959,14 @@ def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> None:
 
 def cmd_drop_english_subs(args: argparse.Namespace) -> None:
     wanted = [container_path(p) for p in args.paths]
-    items = [
-        item
-        for item in audit.policy_items(audit.connect(audit.JELLYFIN_DB))
-        if not wanted or any(item.path.startswith(p) for p in wanted)
-    ]
+    library = list(audit.policy_items(audit.connect(audit.JELLYFIN_DB)))
+    items = [item for item in library if not wanted or any(item.path.startswith(p) for p in wanted)]
     base = audit.load_config()["bazarr"]
     profile = bazarr_profile_id(base, args.bazarr_profile)
-    titles = bazarr_titles(base)
-    french, notes = french_titles(titles, items)
+    titles = [t for t in bazarr_titles(base) if any(t.covers(item.path) for item in items)]
+    # A title is French only if every item of it is, so classify over the whole
+    # library: a run limited to one French season must not move a mixed series.
+    french, notes = french_titles(titles, library)
     for note in notes:
         print(note)
     english_titles = [t for t in titles if t not in french]

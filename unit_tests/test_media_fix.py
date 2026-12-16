@@ -701,3 +701,16 @@ def test_cmd_drop_english_subs_skips_titles_bazarr_keeps_english(
     assert french_library["events"] == []
     assert french_library["sidecar"].exists()
     assert "0 items changed, 1 skipped, 0 failed" in capsys.readouterr().out
+
+
+def test_cmd_drop_english_subs_classifies_titles_beyond_the_given_paths(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    french_library["items"].append(item("/media/TV/Bref/e2.mkv", "eng"))
+    args = drop_args(apply=True)
+    args.paths = ["/media/TV/Bref/e1.mkv"]  # only the French episode of a mixed series
+    fix.cmd_drop_english_subs(args)
+    assert french_library["events"] == []
+    out = capsys.readouterr().out
+    assert "1 of 2 items play French; Bazarr profile left alone" in out
+    assert "0 items changed, 1 skipped, 0 failed" in out
