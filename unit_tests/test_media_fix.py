@@ -1,6 +1,7 @@
 """Unit tests for roles/media_tools/files/media_fix.py."""
 
 import argparse
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,66 @@ def test_paths_and_rates() -> None:
     assert fix.parse_rate("25") == (25, 1)
     assert fix.default_duration_ns((24000, 1001)) == 41708333
     assert fix.default_duration_ns((30000, 1001)) == 33366667
+
+
+def probe(streams: dict[str, int], packets: int = 1000, duration: float = 600.0) -> Any:
+    return fix.Probe(streams, packets, duration)
+
+
+def test_remux_problem_needs_every_stream_and_frame() -> None:
+    old = probe({"video": 1, "audio": 2, "subtitle": 1})
+    assert fix.remux_problem(old, probe({"video": 1, "audio": 2, "subtitle": 1}, duration=601.5), 0) is None
+    assert fix.remux_problem(old, probe({"video": 1, "audio": 2}), 0) == (
+        "streams {'video': 1, 'audio': 2, 'subtitle': 1} -> {'video': 1, 'audio': 2}"
+    )
+    assert fix.remux_problem(old, probe(old.streams, packets=998), 0) == "video packets 1000 -> 998"
+    assert fix.remux_problem(old, probe(old.streams, packets=998), 2) is None
+    assert fix.remux_problem(old, probe(old.streams, duration=590.0), 0) == "duration 600.00 -> 590.00"
+
+
+def test_language_args_tags_only_untagged_tracks() -> None:
+    info = {"tracks": [
+        {"id": 0, "properties": {"language": "und"}},
+        {"id": 1, "properties": {}},
+        {"id": 2, "properties": {"language": "fre"}},
+    ]}  # fmt: skip
+    assert fix.language_args(info, "eng") == ["--language", "0:eng", "--language", "1:eng"]
+
+
+@pytest.fixture
+def fake_remux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """An MP4 source whose remux writes a stand-in MKV; set state['new'] to the remux's probe."""
+    source = tmp_path / "e1.mp4"
+    source.write_bytes(b"mp4")
+    (tmp_path / "e1.trickplay").mkdir()
+    state: dict[str, Any] = {"source": source, "old": probe({"video": 1, "audio": 1})}
+    state["new"] = state["old"]
+
+    def mkvmerge(*args: str, allow_warnings: bool) -> None:
+        Path(args[args.index("-o") + 1]).write_bytes(b"mkv")
+
+    monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
+    monkeypatch.setattr(fix, "mkv", lambda *args: json.dumps({"tracks": [{"id": 0, "properties": {}}]}))
+    monkeypatch.setattr(fix, "mkvmerge_strict", mkvmerge)
+    monkeypatch.setattr(fix, "probe_file", lambda path: state["old"] if path.endswith(".mp4") else state["new"])
+    return state
+
+
+def test_remux_one_replaces_the_source_only_when_verified(fake_remux: dict[str, Any]) -> None:
+    source: Path = fake_remux["source"]
+    fix.remux_one(str(source), None, "eng", 0, apply=False)
+    assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mp4", "e1.trickplay"]
+    fix.remux_one(str(source), None, "eng", 0, apply=True)
+    assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mkv"]
+    assert (source.parent / "e1.mkv").read_bytes() == b"mkv"
+
+
+def test_remux_one_keeps_the_source_when_a_stream_is_lost(fake_remux: dict[str, Any]) -> None:
+    source: Path = fake_remux["source"]
+    fake_remux["new"] = probe({"video": 1})
+    with pytest.raises(RuntimeError, match=r"streams .* source kept"):
+        fix.remux_one(str(source), None, None, 0, apply=True)
+    assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mp4", "e1.trickplay"]
 
 
 def ebml(element_id: int, payload: bytes) -> bytes:
