@@ -22,8 +22,12 @@ Restart=always
 Delegate=yes
 TimeoutSec=240
 RestartSec=5
-RestartSteps=6
-RestartMaxDelaySec=10min
+# z2m exits whenever the TCP coordinator stalls for ~25 s, and systemd only
+# resets the step counter on an explicit start, so a fleet-style 10 min
+# ceiling turns the third transient drop of a day into minutes of outage.
+# A crash loop against an absent coordinator costs one TCP connect per try.
+RestartSteps=3
+RestartMaxDelaySec=30s
 Type=notify
 NotifyAccess=all
 SyslogIdentifier=%N
