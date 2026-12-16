@@ -4,6 +4,7 @@ import argparse
 import codecs
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -88,25 +89,76 @@ def test_paths_and_rates() -> None:
     assert fix.default_duration_ns((30000, 1001)) == 33366667
 
 
-def probe(streams: dict[str, int], packets: int = 1000, duration: float = 600.0) -> Any:
-    return fix.Probe(streams, packets, duration)
+def t(kind: str, language: str = "und", codec: str = "", packets: int = 1000) -> Any:
+    codec = codec or {"video": "h264", "audio": "aac", "subtitle": "subrip"}[kind]
+    return fix.Track(kind, codec, language, packets)
 
 
-def test_remux_problem_needs_every_stream_and_frame() -> None:
-    old = probe({"video": 1, "audio": 2, "subtitle": 1})
-    assert fix.remux_problem(old, probe({"video": 1, "audio": 2, "subtitle": 1}, duration=601.5), 0) is None
-    assert fix.remux_problem(old, probe({"video": 1, "audio": 2}), 0) == (
-        "streams {'video': 1, 'audio': 2, 'subtitle': 1} -> {'video': 1, 'audio': 2}"
+def probe(*tracks: Any, duration: float = 600.0, matroska: bool = True, attachments: int = 0) -> Any:
+    return fix.Probe(list(tracks) or [t("video"), t("audio", "jpn")], attachments, duration, matroska)
+
+
+def test_remux_problem_needs_every_track_in_order() -> None:
+    old = probe(t("video"), t("audio", "jpn"), t("audio", "eng", "ac3"), t("subtitle", "fre"), attachments=2)
+    assert fix.remux_problem(old, old._replace(duration=601.5), 0) is None
+    assert fix.remux_problem(old, probe(*old.tracks[:3], attachments=2), 0) == (
+        "tracks [video und, audio jpn, audio eng, subtitle fre] expected, [video und, audio jpn, audio eng] written"
     )
-    assert fix.remux_problem(old, probe(old.streams, packets=998), 0) == "video packets 1000 -> 998"
-    assert fix.remux_problem(old, probe(old.streams, packets=998), 2) is None
-    assert fix.remux_problem(old, probe(old.streams, duration=590.0), 0) == "duration 600.00 -> 590.00"
-    # Dropped subtitles must be exactly the ones missing.
-    assert fix.remux_problem(old, probe({"video": 1, "audio": 2}), 0, dropped_subtitles=1) is None
-    assert fix.remux_problem(old, probe(old.streams), 0, dropped_subtitles=1) == (
-        "streams {'video': 1, 'audio': 2, 'subtitle': 1} -> {'video': 1, 'audio': 2, 'subtitle': 1},"
-        " expected {'video': 1, 'audio': 2}"
+    swapped = probe(old.tracks[0], old.tracks[2], old.tracks[1], old.tracks[3], attachments=2)
+    assert fix.remux_problem(old, swapped, 0).startswith("tracks [")
+    truncated = probe(*old.tracks[:2], t("audio", "eng", "ac3", packets=500), old.tracks[3], attachments=2)
+    assert fix.remux_problem(old, truncated, 0) == "track 2 (audio): packets 1000 -> 500"
+    video = probe(t("video", packets=998), *old.tracks[1:], attachments=2)
+    assert fix.remux_problem(old, video, 0) == "track 0 (video): packets 1000 -> 998"
+    assert fix.remux_problem(old, video, 2) is None
+    assert fix.remux_problem(old, old._replace(attachments=1), 0) == "attachments 2 -> 1"
+    assert fix.remux_problem(old, old._replace(duration=590.0), 0) == "duration 600.00 -> 590.00"
+
+
+def test_remux_problem_allows_what_leaving_mp4_changes() -> None:
+    old = probe(t("video"), t("audio", "eng", packets=1000), t("subtitle", "eng", "mov_text", 40), matroska=False)
+    new = probe(t("video"), t("audio", "eng", packets=995), t("subtitle", "eng", "subrip", 41))
+    assert fix.remux_problem(old, new, 0) is None
+    assert fix.remux_problem(old, probe(t("video"), t("audio", "eng", "ac3"), new.tracks[2]), 0) == (
+        "track 1 (audio): codec aac -> ac3"
     )
+
+
+def test_expected_probe_drops_and_tags_by_mkvmerge_id() -> None:
+    old = probe(t("video"), t("audio"), t("subtitle", "eng"), t("subtitle", "fre"))
+    info = {"tracks": [
+        {"id": 0, "type": "video", "properties": {}},
+        {"id": 1, "type": "audio", "properties": {"language": "und"}},
+        {"id": 2, "type": "subtitles", "properties": {"language": "eng"}},
+        {"id": 3, "type": "subtitles", "properties": {"language": "fre"}},
+    ]}  # fmt: skip
+    expected = fix.expected_probe(old, info, [2], "jpn")
+    assert [(x.kind, x.language) for x in expected.tracks] == [
+        ("video", "jpn"), ("audio", "jpn"), ("subtitle", "fre"),
+    ]  # fmt: skip
+    # The wrong subtitle gone fails even though the count matches.
+    assert fix.remux_problem(expected, probe(t("video", "jpn"), t("audio", "jpn"), t("subtitle", "eng")), 0)
+    with pytest.raises(RuntimeError, match="track 1 is not a subtitle"):
+        fix.expected_probe(old, info, [1], None)
+    with pytest.raises(RuntimeError, match="track 9 is not a subtitle"):
+        fix.expected_probe(old, info, [9], None)
+    with pytest.raises(RuntimeError, match="mkvmerge lists 4 tracks, ffprobe 2"):
+        fix.expected_probe(probe(t("video"), t("audio")), info, [2], None)
+
+
+def test_mkv_fails_on_errors_and_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(code: int) -> None:
+        monkeypatch.setattr(
+            fix.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, "out", "warning")
+        )
+
+    run(1)
+    assert fix.mkv("mkvpropedit", "x") == "out"
+    with pytest.raises(RuntimeError, match="exited 1"):
+        fix.mkv("mkvpropedit", "x", allow_warnings=False)
+    run(-9)
+    with pytest.raises(RuntimeError, match="exited -9"):
+        fix.mkv("mkvpropedit", "x")
 
 
 def test_language_args_tags_only_untagged_tracks() -> None:
@@ -124,15 +176,19 @@ def fake_remux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     source = tmp_path / "e1.mp4"
     source.write_bytes(b"mp4")
     (tmp_path / "e1.trickplay").mkdir()
-    state: dict[str, Any] = {"source": source, "old": probe({"video": 1, "audio": 1})}
-    state["new"] = state["old"]
+    state: dict[str, Any] = {"source": source, "old": probe(t("video"), t("audio", "eng"), matroska=False)}
+    state["new"] = state["old"]._replace(matroska=True)
 
-    def mkvmerge(*args: str, allow_warnings: bool) -> None:
-        Path(args[args.index("-o") + 1]).write_bytes(b"mkv")
+    def mkv(*args: str, allow_warnings: bool = True) -> str:
+        if "-o" in args:
+            Path(args[args.index("-o") + 1]).write_bytes(b"mkv")
+        return json.dumps({"tracks": [
+            {"id": 0, "type": "video", "properties": {}},
+            {"id": 1, "type": "audio", "properties": {"language": "eng"}},
+        ]})  # fmt: skip
 
     monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
-    monkeypatch.setattr(fix, "mkv", lambda *args: json.dumps({"tracks": [{"id": 0, "properties": {}}]}))
-    monkeypatch.setattr(fix, "mkvmerge_strict", mkvmerge)
+    monkeypatch.setattr(fix, "mkv", mkv)
 
     def probe_file(path: str) -> Any:
         if path.endswith(".mp4"):
@@ -149,6 +205,8 @@ def test_remux_one_replaces_the_source_only_when_verified(fake_remux: dict[str, 
     source: Path = fake_remux["source"]
     fix.remux_one(str(source), None, "eng", 0, apply=False)
     assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mp4", "e1.trickplay"]
+    # The untagged video track comes out tagged.
+    fake_remux["new"] = probe(t("video", "eng"), t("audio", "eng"))
     fix.remux_one(str(source), None, "eng", 0, apply=True)
     assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mkv"]
     assert (source.parent / "e1.mkv").read_bytes() == b"mkv"
@@ -156,8 +214,8 @@ def test_remux_one_replaces_the_source_only_when_verified(fake_remux: dict[str, 
 
 def test_remux_one_keeps_the_source_when_a_stream_is_lost(fake_remux: dict[str, Any]) -> None:
     source: Path = fake_remux["source"]
-    fake_remux["new"] = probe({"video": 1})
-    with pytest.raises(RuntimeError, match=r"streams .* source kept"):
+    fake_remux["new"] = probe(t("video"))
+    with pytest.raises(RuntimeError, match=r"tracks .* source kept"):
         fix.remux_one(str(source), None, None, 0, apply=True)
     assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mp4", "e1.trickplay"]
 

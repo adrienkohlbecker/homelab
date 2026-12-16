@@ -4,8 +4,8 @@
 Every subcommand that changes files prints its plan and changes nothing unless
 given --apply. Paths may be host paths (/mnt/media/...) or the container paths
 Jellyfin and the arrs use (/media/...). The media dataset has no snapshots, so
-a remux checks every stream and video packet survived before it replaces the
-source.
+a remux checks every track survived, with its language, codec, and packets,
+before it replaces the source.
 
   tracks     default/forced flags: original-language audio default (from
              Sonarr/Radarr), no default or forced subtitles outside the kept
@@ -53,7 +53,6 @@ source.
 
 import argparse
 import codecs
-import collections
 import json
 import os
 import shutil
@@ -83,11 +82,18 @@ def default_duration_ns(rate: tuple[int, int]) -> int:
     return round(1e9 * rate[1] / rate[0])
 
 
-def mkv(*args: str) -> str:
-    """Run an MKVToolNix command; exit status 1 means warnings only."""
+def mkv(*args: str, allow_warnings: bool = True) -> str:
+    """Run an MKVToolNix command and return its output.
+
+    Exit status 1 means warnings only: printed, or an error unless
+    allow_warnings. Anything else, a signal's negative status included, fails.
+    """
     result = subprocess.run(list(args), capture_output=True, text=True, check=False)
-    if result.returncode > 1:
-        raise RuntimeError(f"{args[0]} failed: {result.stdout.strip()} {result.stderr.strip()}")
+    output = f"{result.stdout.strip()} {result.stderr.strip()}".strip()
+    if result.returncode == 1 and allow_warnings:
+        print(f"    {args[0]} warnings: {output}", file=sys.stderr)
+    elif result.returncode:
+        raise RuntimeError(f"{args[0]} exited {result.returncode}: {output}")
     return result.stdout
 
 
@@ -260,21 +266,32 @@ def cmd_tracks(args: argparse.Namespace) -> None:
 # --- fps / remux --------------------------------------------------------------
 
 
-class Probe(NamedTuple):
-    """What a remux must preserve: the streams of each type, every video packet, the duration."""
+class Track(NamedTuple):
+    """One stream as ffprobe reads it."""
 
-    streams: dict[str, int]  # codec_type -> count, cover art excluded
-    video_packets: int
+    kind: str  # video, audio, or subtitle
+    codec: str
+    language: str  # as normalise_language returns it
+    packets: int
+
+
+class Probe(NamedTuple):
+    """What a remux must preserve."""
+
+    tracks: list[Track]  # in file order; cover art and data streams excluded
+    attachments: int
     duration: float
+    matroska: bool
 
 
 def probe_file(path: str) -> Probe:
-    """Stream counts, video packets, and duration of a file via Jellyfin's ffprobe (reads it whole)."""
+    """Every track with its packet count, the attachments, and the duration, via Jellyfin's ffprobe (reads it whole)."""
     data = json.loads(
         subprocess.run(
             [
-                *audit.FFPROBE, "-v", "error", "-of", "json", "-count_packets",
-                "-show_entries", "stream=codec_type,nb_read_packets:stream_disposition=attached_pic:format=duration",
+                *audit.FFPROBE, "-v", "error", "-of", "json", "-count_packets", "-show_entries",
+                "stream=codec_type,codec_name,nb_read_packets:stream_tags=language:stream_disposition=attached_pic"
+                ":format=duration,format_name",
                 path,
             ],
             check=True,
@@ -285,35 +302,80 @@ def probe_file(path: str) -> Probe:
     # Cover art is a video stream with one packet that mkvmerge turns into an
     # attachment, and MP4 data streams (timecode, chapters) have no Matroska
     # track: neither is media to lose.
-    streams = [
-        s
+    tracks = [
+        Track(
+            s["codec_type"], s.get("codec_name", "?"), audit.normalise_language((s.get("tags") or {}).get("language")),
+            int(s.get("nb_read_packets") or 0),
+        )
         for s in data["streams"]
         if s.get("codec_type") in ("video", "audio", "subtitle")
         and not (s.get("disposition") or {}).get("attached_pic")
-    ]
-    counts = dict(collections.Counter(s["codec_type"] for s in streams))
-    video = next((s for s in streams if s["codec_type"] == "video"), None)
-    if video is None:
+    ]  # fmt: skip
+    if not any(t.kind == "video" for t in tracks):
         raise RuntimeError(f"{path}: no video stream")
-    return Probe(counts, int(video["nb_read_packets"]), float(data["format"]["duration"]))
+    attachments = sum(
+        1
+        for s in data["streams"]
+        if s.get("codec_type") == "attachment" or (s.get("disposition") or {}).get("attached_pic")
+    )
+    fmt = data["format"]
+    return Probe(tracks, attachments, float(fmt["duration"]), "matroska" in fmt.get("format_name", ""))
 
 
-def remux_problem(old: Probe, new: Probe, packet_delta: int, dropped_subtitles: int = 0) -> str | None:
-    """Why a remux lost something, or None.
+def expected_probe(old: Probe, info: dict[str, Any], drop: list[int], language: str | None) -> Probe:
+    """What a remux of old must give: drop (mkvmerge ids) gone, untagged tracks tagged language.
 
-    Every stream but the dropped subtitles and every video frame must survive.
-    Durations may differ slightly: Matroska's includes the audio's tail.
+    info is the source's `mkvmerge -J` output, whose track list ffprobe's
+    tracks follow. Raises RuntimeError when they do not line up, or a
+    dropped id is not one of the file's subtitles.
     """
-    expected = collections.Counter(old.streams)
-    expected["subtitle"] -= dropped_subtitles
-    if +expected != collections.Counter(new.streams):
-        return f"streams {old.streams} -> {new.streams}" + (
-            f", expected {dict(+expected)}" if dropped_subtitles else ""
-        )
-    if abs(old.video_packets - new.video_packets) > packet_delta:
-        return f"video packets {old.video_packets} -> {new.video_packets}"
-    if abs(old.duration - new.duration) >= 3:
-        return f"duration {old.duration:.2f} -> {new.duration:.2f}"
+    tracks = list(old.tracks)
+    if (drop or language) and len(info["tracks"]) != len(tracks):
+        raise RuntimeError(f"mkvmerge lists {len(info['tracks'])} tracks, ffprobe {len(tracks)}; not matching them")
+    ids = [t["id"] for t in info["tracks"]]
+    for track_id in drop:
+        if track_id not in ids or info["tracks"][ids.index(track_id)]["type"] != "subtitles":
+            raise RuntimeError(f"track {track_id} is not a subtitle of this file")
+    if language:
+        for position, track in enumerate(info["tracks"]):
+            if track_language(track) in audit.UNTAGGED:
+                tracks[position] = tracks[position]._replace(language=audit.normalise_language(language))
+    if drop:
+        tracks = [t for t, track_id in zip(tracks, ids, strict=True) if track_id not in drop]
+    return old._replace(tracks=tracks)
+
+
+def remux_problem(expected: Probe, new: Probe, packet_delta: int) -> str | None:
+    """Why a remux lost or changed something it should have kept, or None.
+
+    Every expected track must come out in order with its type, language,
+    codec, and packets; a subtitle's codec changes from MP4 (mov_text to
+    SubRip), and packets are compared exactly (within packet_delta) only
+    between Matroska files: another container can split audio frames
+    differently, so its audio may differ by 1%. Attachments must survive,
+    and durations may differ slightly: Matroska's includes the audio's tail.
+    """
+
+    def layout(probe: Probe) -> str:
+        return ", ".join(f"{t.kind} {t.language}" for t in probe.tracks)
+
+    if [(t.kind, t.language) for t in expected.tracks] != [(t.kind, t.language) for t in new.tracks]:
+        return f"tracks [{layout(expected)}] expected, [{layout(new)}] written"
+    for number, (old, now) in enumerate(zip(expected.tracks, new.tracks, strict=True)):
+        if old.codec != now.codec and (old.kind != "subtitle" or expected.matroska):
+            return f"track {number} ({old.kind}): codec {old.codec} -> {now.codec}"
+        if old.kind == "video" or expected.matroska:
+            slack = packet_delta
+        elif old.kind == "audio":
+            slack = max(packet_delta, old.packets // 100)
+        else:
+            continue
+        if abs(old.packets - now.packets) > slack:
+            return f"track {number} ({old.kind}): packets {old.packets} -> {now.packets}"
+    if new.attachments < expected.attachments:
+        return f"attachments {expected.attachments} -> {new.attachments}"
+    if abs(expected.duration - new.duration) >= 3:
+        return f"duration {expected.duration:.2f} -> {new.duration:.2f}"
     return None
 
 
@@ -348,16 +410,6 @@ def cmd_fps(args: argparse.Namespace) -> None:
             mkv("mkvpropedit", "--quiet", host, "--edit", "track:v1", "--set", f"default-duration={ns}")
 
 
-def mkvmerge_strict(*args: str, allow_warnings: bool) -> None:
-    """Run mkvmerge, failing on warnings (exit 1) unless allowed: they often mean dropped or mangled data."""
-    result = subprocess.run(["mkvmerge", *args], capture_output=True, text=True, check=False)
-    output = (result.stdout + result.stderr).strip()
-    if result.returncode == 1 and allow_warnings:
-        print(f"    mkvmerge warnings: {output}")
-    elif result.returncode:
-        raise RuntimeError(f"mkvmerge exited {result.returncode}: {output}")
-
-
 def remux_one(
     path: str,
     rate: tuple[int, int] | None,
@@ -367,13 +419,18 @@ def remux_one(
     allow_warnings: bool = False,
     drop_subtitles: list[int] | None = None,
 ) -> None:
-    """Remux path into Matroska, replacing it only once every stream (but drop_subtitles, mkvmerge track ids) survived."""
+    """Remux path into Matroska, replacing it only once every stream (but drop_subtitles, mkvmerge track ids) survived.
+
+    mkvmerge warnings (exit 1) fail the remux unless allow_warnings: they
+    often mean dropped or mangled data.
+    """
     source = Path(audit.host_path(container_path(path)))
     identity = regular_file(source)
     target = source.with_suffix(".mkv")
     if target != source and target.exists():
         raise RuntimeError(f"{target} already exists")
-    tags = language_args(json.loads(mkv("mkvmerge", "-J", str(source))), language) if language else []
+    info = json.loads(mkv("mkvmerge", "-J", str(source)))
+    tags = language_args(info, language) if language else []
     drop = ["--subtitle-tracks", "!" + ",".join(map(str, drop_subtitles))] if drop_subtitles else []
     plan = source.name if target == source else f"{source.name} -> {target.name}"
     plan += f", {rate[0]}/{rate[1]} fps" if rate else ""
@@ -384,14 +441,18 @@ def remux_one(
         return
     tmp = sibling_temp(source, ".remux.tmp")
     try:
-        mkvmerge_strict("--quiet", "-o", str(tmp), *tags, *drop, str(source), allow_warnings=allow_warnings)
+        mkv("mkvmerge", "--quiet", "-o", str(tmp), *tags, *drop, str(source), allow_warnings=allow_warnings)
         if rate:
             ns = default_duration_ns(rate)
-            mkv("mkvpropedit", "--quiet", str(tmp), "--edit", "track:v1", "--set", f"default-duration={ns}")
+            mkv(
+                "mkvpropedit", "--quiet", str(tmp), "--edit", "track:v1", "--set", f"default-duration={ns}",
+                allow_warnings=False,
+            )  # fmt: skip
         # Before the probe: mkstemp leaves the file root-only, which Jellyfin's ffprobe cannot read.
         copy_ownership(source, tmp)
         new = probe_file(container_path(str(tmp)))
-        problem = remux_problem(probe_file(container_path(str(source))), new, packet_delta, len(drop_subtitles or []))
+        expected = expected_probe(probe_file(container_path(str(source))), info, drop_subtitles or [], language)
+        problem = remux_problem(expected, new, packet_delta)
         if problem:
             raise RuntimeError(f"{source.name}: {problem}; source kept")
         check_unchanged(source, identity)
@@ -405,7 +466,7 @@ def remux_one(
         check_unchanged(source, identity)
         source.unlink()
         shutil.rmtree(source.with_suffix(".trickplay"), ignore_errors=True)
-    print(f"remuxed {plan} ({new.video_packets} video packets)")
+    print(f"remuxed {plan} ({len(new.tracks)} tracks verified)")
 
 
 def cmd_remux(args: argparse.Namespace) -> None:
