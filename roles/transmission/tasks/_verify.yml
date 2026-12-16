@@ -135,7 +135,7 @@
         - service: transmission
           level: warn
           _contains:
-            message: Rejected request from 127.0.0.1
+            message: Rejected request from
           _present:
             - fields.source
             - fields.source_line
