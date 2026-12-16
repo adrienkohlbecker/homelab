@@ -481,6 +481,7 @@ class Stream(NamedTuple):
     external: bool
     original: bool
     path: str = ""  # a sidecar's container path
+    stream_index: int = -1  # Jellyfin's stream Index, which remembered selections name
 
 
 class PolicyItem(NamedTuple):
@@ -491,25 +492,61 @@ class PolicyItem(NamedTuple):
     # jellyfin_language of the TMDB code, which an episode without one inherits from its series
     original_language: str | None
     streams: list[Stream]
+    id: str = ""
 
 
-def jellyfin_audio(streams: list[Stream], original_language: str | None) -> Stream | None:
-    """The audio Jellyfin plays for a user on original-language audio, without the default-track override.
+class UserSettings(NamedTuple):
+    """The Users columns Jellyfin's track selection reads."""
+
+    name: str
+    mode: int  # SUBTITLE_MODES
+    subtitle_language: str  # jellyfin_language of the preference; "" for any language
+    audio_preference: str  # "OriginalLanguage", a language code, or "" for any language
+    play_default: bool
+    remember_audio: bool
+    remember_subtitles: bool
+
+
+def user_settings(conn: sqlite3.Connection) -> list[UserSettings]:
+    return [
+        UserSettings(name, mode, jellyfin_language(sub) or "", audio or "", bool(default), bool(ra), bool(rs))
+        for name, mode, sub, audio, default, ra, rs in conn.execute(
+            """select Username, SubtitleMode, SubtitleLanguagePreference, AudioLanguagePreference,
+                      PlayDefaultAudioTrack, RememberAudioSelections, RememberSubtitleSelections
+               from Users order by Username"""
+        )
+    ]
+
+
+def jellyfin_audio(
+    streams: list[Stream],
+    original_language: str | None,
+    preference: str = "OriginalLanguage",
+    play_default: bool = False,
+) -> Stream | None:
+    """The audio Jellyfin plays for a user's audio preference, without a remembered choice.
 
     original_language is the item's original language as jellyfin_language
-    resolves it, or None. A track flagged original wins when it is in that
-    language (or the item has none); otherwise the first track of the best
-    score: the original language, then forced, then default.
+    resolves it, or None. On the original-language preference without
+    play_default, a track flagged original wins when it is in that language
+    (or the item has none). Otherwise the tracks rank by the preferred
+    language, then forced, then default, and play_default takes the first
+    default track of that ranking.
     """
     audio = [s for s in streams if s.kind == 0]
-    flagged = next((s for s in audio if s.original), None)
-    if flagged and (not original_language or flagged.language == original_language):
-        return flagged
-    return max(  # max keeps the first of equal keys, as Jellyfin's stable sort does
-        audio,
-        key=lambda s: (s.language == original_language, s.forced, s.default, s.external),
-        default=None,
-    )
+    by_original = preference.lower() == "originallanguage"
+    if by_original and not play_default:
+        flagged = next((s for s in audio if s.original), None)
+        if flagged and (not original_language or flagged.language == original_language):
+            return flagged
+    preferred = original_language if by_original else jellyfin_language(preference)
+    ranked = sorted(  # sorted is stable in reverse, as Jellyfin's OrderByDescending is
+        audio, key=lambda s: (preferred is not None and s.language == preferred, s.forced, s.default, s.external),
+        reverse=True,
+    )  # fmt: skip
+    if play_default:
+        return next((s for s in ranked if s.default), next(iter(ranked), None))
+    return next(iter(ranked), None)
 
 
 def jellyfin_default_subtitle(
@@ -562,18 +599,43 @@ def describe_stream(stream: Stream | None) -> str:
     return f"{stream.language} {kind}" + (" forced" if stream.forced else "")
 
 
-def subtitle_policy_problem(
-    streams: list[Stream], original_language: str | None, preferred: set[str], mode: int
-) -> str | None:
+def jellyfin_tracks(
+    item: PolicyItem, user: UserSettings, remembered: tuple[int | None, int | None] = (None, None)
+) -> tuple[Stream | None, Stream | None]:
+    """The audio and subtitle Jellyfin plays for user, as MediaSourceManager picks them.
+
+    remembered holds the audio and subtitle stream indexes the user's
+    UserData keeps for the item (subtitle -1: off). A remembered index wins
+    while its Remember setting is on and the stream still exists, except a
+    full subtitle under OnlyForced, and any subtitle under None.
+    """
+    audio_index, subtitle_index = remembered
+    audio = None
+    if user.remember_audio and audio_index is not None:
+        audio = next((s for s in item.streams if s.kind == 0 and s.stream_index == audio_index), None)
+    if audio is None:
+        audio = jellyfin_audio(item.streams, item.original_language, user.audio_preference, user.play_default)
+    mode = SUBTITLE_MODES.get(user.mode)
+    if user.remember_subtitles and subtitle_index is not None and mode != "None":
+        if subtitle_index == -1:
+            return audio, None
+        saved = next((s for s in item.streams if s.kind == 2 and s.stream_index == subtitle_index), None)
+        if saved and (mode != "OnlyForced" or saved.forced):
+            return audio, saved
+    preferred = {user.subtitle_language} - {""}
+    return audio, jellyfin_default_subtitle(item.streams, preferred, user.mode, audio.language if audio else "")
+
+
+def subtitle_policy_problem(item: PolicyItem, user: UserSettings) -> str | None:
     """How the subtitle Jellyfin turns on for these user settings misses the household rule, or None.
 
     Items whose played audio is untagged are skipped: untagged_audio reports them.
     """
-    audio = jellyfin_audio(streams, original_language)
+    audio, chosen = jellyfin_tracks(item, user)
     if audio is None or audio.language in UNDEFINED_LANGUAGES:
         return None
     want = policy_language(audio.language)
-    chosen = jellyfin_default_subtitle(streams, preferred, mode, audio.language)
+    streams = item.streams
     if chosen and not chosen.forced and chosen.language == want:
         return None
     available = any(s.kind == 2 and not s.forced and s.language == want for s in streams)
@@ -587,22 +649,22 @@ def policy_items(conn: sqlite3.Connection) -> Iterator[PolicyItem]:
     rows = conn.execute(
         # coalesce, not nullif: like Episode.GetInheritedOriginalLanguage, an episode inherits only a NULL.
         """select i.Id, i.Show, i.Path, coalesce(b.OriginalLanguage, p.OriginalLanguage),
-                  m.StreamType, m.Language, m.IsDefault, m.IsForced, m.IsExternal, m.IsOriginal, m.Path
+                  m.StreamType, m.Language, m.IsDefault, m.IsForced, m.IsExternal, m.IsOriginal, m.Path, m.StreamIndex
            from items i join BaseItems b on b.Id = i.Id left join BaseItems p on p.Id = i.SeriesId
            join MediaStreamInfos m on m.ItemId = i.Id and m.StreamType in (0, 2)
            order by i.Id, m.StreamIndex"""
     )
-    for _item_id, group in itertools.groupby(rows, key=lambda row: row[0]):
+    for item_id, group in itertools.groupby(rows, key=lambda row: row[0]):
         rows_of_item = list(group)
         _id, show, item_path, tmdb_language, *_ = rows_of_item[0]
         streams = [
             Stream(
                 kind, normalise_language(lang), bool(default), bool(forced), bool(external), bool(original),
-                stream_path if external else "",
+                stream_path if external else "", index,
             )
-            for *_, kind, lang, default, forced, external, original, stream_path in rows_of_item
+            for *_, kind, lang, default, forced, external, original, stream_path, index in rows_of_item
         ]  # fmt: skip
-        yield PolicyItem(show, item_path, jellyfin_language(tmdb_language), streams)
+        yield PolicyItem(show, item_path, jellyfin_language(tmdb_language), streams, item_id)
 
 
 def plays_french(item: PolicyItem) -> bool:
@@ -615,14 +677,14 @@ def english_subtitles(item: PolicyItem) -> list[Stream]:
     return [s for s in item.streams if s.kind == 2 and s.language == "eng"]
 
 
-def english_subs_on_french_audio(conn: sqlite3.Connection) -> list[PolicyItem]:
+def english_subs_on_french_audio(items: Iterable[PolicyItem]) -> list[PolicyItem]:
     """Items playing French audio that carry English subtitles, embedded or sidecar (the household wants none)."""
-    return [item for item in policy_items(conn) if plays_french(item) and english_subtitles(item)]
+    return [item for item in items if plays_french(item) and english_subtitles(item)]
 
 
-def english_subs_french_audio_findings(conn: sqlite3.Connection) -> list[str]:
+def english_subs_french_audio_findings(items: Iterable[PolicyItem]) -> list[str]:
     counts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
-    for item in english_subs_on_french_audio(conn):
+    for item in english_subs_on_french_audio(items):
         counts[item.show]["items"] += 1
         for stream in english_subtitles(item):
             counts[item.show][describe_stream(stream)] += 1
@@ -632,28 +694,85 @@ def english_subs_french_audio_findings(conn: sqlite3.Connection) -> list[str]:
     ]
 
 
-def subtitle_policy_findings(conn: sqlite3.Connection) -> list[str]:
-    """Shows where a user's subtitle settings break the household rule, counted per show and problem.
+def settings_label(names: list[str], user: UserSettings) -> str:
+    """[users: subtitle mode and language], plus the audio settings when they are not the household's."""
+    audio = "" if user.audio_preference == "OriginalLanguage" else f", audio {user.audio_preference or 'any'}"
+    default = ", play default audio" if user.play_default else ""
+    language = user.subtitle_language or "any language"
+    return f"[{', '.join(names)}: {SUBTITLE_MODES.get(user.mode, user.mode)} {language}{audio}{default}]"
 
-    Users sharing the same mode and language are evaluated once. A subtitle a
-    user picked by hand is remembered per item and is not modelled.
+
+def subtitle_policy_findings(users: list[UserSettings], items: list[PolicyItem]) -> list[str]:
+    """Shows where a user's settings break the household subtitle rule, counted per show and problem.
+
+    Users whose selection settings match are evaluated once. A track a user
+    picked by hand is remembered per item: remembered_choices reports those.
     """
-    settings: dict[tuple[int, str], list[str]] = {}
-    for user, mode, language in conn.execute(
-        "select Username, SubtitleMode, SubtitleLanguagePreference from Users order by Username"
-    ):
-        settings.setdefault((mode, jellyfin_language(language) or ""), []).append(user)
-    items = list(policy_items(conn))
+    groups: dict[UserSettings, list[str]] = {}
+    for user in users:
+        groups.setdefault(user._replace(name="", remember_audio=False, remember_subtitles=False), []).append(user.name)
     lines = []
-    for (mode, preferred), names in sorted(settings.items()):
+    for user, names in sorted(groups.items()):
         counts = collections.Counter(
-            (item.show, problem)
-            for item in items
-            if (problem := subtitle_policy_problem(item.streams, item.original_language, {preferred} - {""}, mode))
+            (item.show, problem) for item in items if (problem := subtitle_policy_problem(item, user))
         )
-        label = f"[{', '.join(names)}: {SUBTITLE_MODES.get(mode, mode)} {preferred or 'any language'}]"
-        lines += [f"{label} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()]
+        lines += [
+            f"{settings_label(names, user)} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()
+        ]
     return lines
+
+
+Remembered = tuple[int | None, int | None]
+
+
+def remembered_selections(conn: sqlite3.Connection) -> dict[tuple[str, str], Remembered]:
+    """(user name, item id) -> the audio and subtitle stream indexes Jellyfin remembers for a movie or episode."""
+    rows = conn.execute(
+        # An item can keep rows under older metadata keys; Jellyfin reads the one under its current key, which
+        # is the one playback updates, so the last played row stands for it.
+        """select u.Username, d.ItemId, d.AudioStreamIndex, d.SubtitleStreamIndex
+           from UserData d join Users u on u.Id = d.UserId join items i on i.Id = d.ItemId
+           where d.AudioStreamIndex is not null or d.SubtitleStreamIndex is not null
+           order by d.LastPlayedDate nulls first"""
+    )
+    return {(user, item): (audio, subtitle) for user, item, audio, subtitle in rows}
+
+
+def describe_choice(kind: str, chosen: Stream | None, settings: Stream | None) -> str:
+    def name(stream: Stream | None) -> str:
+        return describe_stream(stream) if stream else "off" if kind == "subtitle" else "none"
+
+    return f"{kind} {name(chosen)} instead of {name(settings)}"
+
+
+def remembered_findings(
+    users: list[UserSettings], items: list[PolicyItem], remembered: dict[tuple[str, str], Remembered]
+) -> list[str]:
+    """Items where a track a user picked by hand overrides what their settings play, per user, show, and choice."""
+    counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    for user in users:
+        for item in items:
+            saved = remembered.get((user.name, item.id))
+            if saved is None:
+                continue
+            (audio, subtitle), (settings_audio, settings_subtitle) = (
+                jellyfin_tracks(item, user, saved),
+                jellyfin_tracks(item, user),
+            )
+            choices = [
+                describe_choice(kind, chosen, wanted)
+                for kind, chosen, wanted in (
+                    ("audio", audio, settings_audio),
+                    ("subtitle", subtitle, settings_subtitle),
+                )
+                if chosen != wanted
+            ]
+            if choices:
+                counts[(user.name, item.show, "; ".join(choices))] += 1
+    return [
+        f"[{user}] {show}: {choice} x{n}"
+        for (user, show, choice), n in sorted(counts.items(), key=lambda entry: (entry[0][0], -entry[1], entry[0][1:]))
+    ]
 
 
 # --- Bazarr -------------------------------------------------------------------
@@ -1700,6 +1819,14 @@ class Context:
     def history(self) -> dict[str, list[str]]:
         return self.shared("history", lambda: journal_history(self.args.since))
 
+    @property
+    def policy_items(self) -> list[PolicyItem]:
+        return self.shared("policy_items", lambda: list(policy_items(self.conn)))
+
+    @property
+    def users(self) -> list[UserSettings]:
+        return self.shared("users", lambda: user_settings(self.conn))
+
 
 class Check(NamedTuple):
     """One report section: run returns its finding lines."""
@@ -1731,10 +1858,12 @@ def playback_settings(conn: sqlite3.Connection) -> list[str]:
 
     return [
         f"{user}: subtitles {SUBTITLE_MODES.get(mode, mode)} in {sub or 'any language'}; audio"
-        f" {audio or 'any language'}, play default track {on(play_default)}; remember subtitle choice {on(remember)}"
-        for user, mode, sub, audio, play_default, remember in conn.execute(
+        f" {audio or 'any language'}, play default track {on(play_default)};"
+        f" remember audio choice {on(remember_audio)}, subtitle choice {on(remember_subtitles)}"
+        for user, mode, sub, audio, play_default, remember_audio, remember_subtitles in conn.execute(
             """select Username, SubtitleMode, SubtitleLanguagePreference, AudioLanguagePreference,
-                      PlayDefaultAudioTrack, RememberSubtitleSelections from Users order by Username"""
+                      PlayDefaultAudioTrack, RememberAudioSelections, RememberSubtitleSelections
+               from Users order by Username"""
         )
     ]
 
@@ -1751,10 +1880,13 @@ CHECKS: list[Check] = [
           lambda ctx: playback_settings(ctx.conn), full=True),
     Check("subtitle_policy", "Subtitle a user's settings turn on is not French with French audio and English"
                              " otherwise, per [users: subtitle mode and language]",
-          lambda ctx: subtitle_policy_findings(ctx.conn)),
+          lambda ctx: subtitle_policy_findings(ctx.users, ctx.policy_items)),
+    Check("remembered_choices", "A track a user picked by hand overrides their settings (Jellyfin remembers"
+                                " it per item while Remember audio/subtitle selections is on)",
+          lambda ctx: remembered_findings(ctx.users, ctx.policy_items, remembered_selections(ctx.conn))),
     Check("english_subs_french_audio", "English subtitles on items playing French audio"
                                        " (media_fix drop_english_subs)",
-          lambda ctx: english_subs_french_audio_findings(ctx.conn)),
+          lambda ctx: english_subs_french_audio_findings(ctx.policy_items)),
     Check("fps_measured", "Measured frame rate of the odd_fps files (--measure-fps)",
           lambda ctx: fps_findings(ctx.conn), opt_in=True),
     Check("dubbed_default", "Default audio is not the original language, which is present",

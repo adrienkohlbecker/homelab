@@ -23,8 +23,11 @@ create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType inte
   IsHearingImpaired integer default 0, Path text);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
-create table Users (Username text, AudioLanguagePreference text, PlayDefaultAudioTrack integer,
-  SubtitleMode integer default 0, SubtitleLanguagePreference text, RememberSubtitleSelections integer default 1);
+create table Users (Id text, Username text, AudioLanguagePreference text default 'OriginalLanguage',
+  PlayDefaultAudioTrack integer default 0, SubtitleMode integer default 0, SubtitleLanguagePreference text,
+  RememberAudioSelections integer default 1, RememberSubtitleSelections integer default 1);
+create table UserData (ItemId text, UserId text, CustomDataKey text, AudioStreamIndex integer,
+  SubtitleStreamIndex integer, LastPlayedDate text);
 """
 MOVIE, EPISODE = "MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode"
 
@@ -191,10 +194,11 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["audio_preference"] == ["Blank: any language", "Legacy: eng, play default track"]
     assert audit.playback_settings(library) == [
         "Blank: subtitles Default in any language; audio any language, play default track off;"
-        " remember subtitle choice on",
-        "Legacy: subtitles Default in any language; audio eng, play default track on; remember subtitle choice on",
+        " remember audio choice on, subtitle choice on",
+        "Legacy: subtitles Default in any language; audio eng, play default track on;"
+        " remember audio choice on, subtitle choice on",
         "Set: subtitles Default in any language; audio OriginalLanguage, play default track off;"
-        " remember subtitle choice on",
+        " remember audio choice on, subtitle choice on",
     ]
     assert result["untitled_episodes"] == ["Anime: 1"]
     assert result["duplicate_episodes"] == ["Anime S1E1 x2"]
@@ -686,6 +690,16 @@ def test_jellyfin_audio_prefers_the_original_language() -> None:
     assert audit.jellyfin_audio([], "eng") is None
 
 
+def test_jellyfin_audio_follows_the_user_audio_settings() -> None:
+    dub, original = stream("audio", "fre", "default"), stream("audio", "jpn", "original")
+    # Play default track: the default track wins even over the original language.
+    assert audit.jellyfin_audio([original, dub], "jpn", play_default=True) is dub
+    assert audit.jellyfin_audio([original, stream("audio", "fre")], "jpn", play_default=True) is original
+    # A language preference ranks that language first; none ranks by flags alone.
+    assert audit.jellyfin_audio([dub, original], "jpn", "jpn") is original
+    assert audit.jellyfin_audio([original, dub], "jpn", "") is dub
+
+
 @pytest.mark.parametrize(
     ("code", "expected"),
     [("fr", "fre"), ("cy", "wel"), ("nb", "nob"), ("EN", "eng"), ("eng", "eng"), ("fra", "fre"), ("cn", "cn"),
@@ -765,7 +779,8 @@ def test_jellyfin_default_subtitle_follows_language_modes() -> None:
     ],
 )  # fmt: skip
 def test_subtitle_policy_problem(streams: list[Any], expected: str | None) -> None:
-    assert audit.subtitle_policy_problem(streams, None, {"eng"}, DEFAULT) == expected
+    user = audit.UserSettings("a", DEFAULT, "eng", "OriginalLanguage", False, True, True)
+    assert audit.subtitle_policy_problem(audit.PolicyItem("Show", "/m.mkv", None, streams), user) == expected
 
 
 @pytest.fixture
@@ -788,30 +803,77 @@ def french_series(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "m", 1, 0, "aac", Language="eng")
         add_stream(db, "m", 2, 2, "subrip", Language="eng")
         db.execute(
-            "insert into Users (Username, SubtitleMode, SubtitleLanguagePreference) values"
-            " ('a', 0, 'eng'), ('b', 0, 'eng'), ('c', 4, 'fre')"
+            "insert into Users (Id, Username, SubtitleMode, SubtitleLanguagePreference) values"
+            " ('ua', 'a', 0, 'eng'), ('ub', 'b', 0, 'eng'), ('uc', 'c', 4, 'fre')"
         )
     return audit.connect(str(path))
 
 
+def write(conn: sqlite3.Connection, sql: str, rows: list[tuple[Any, ...]] | None = None) -> None:
+    """Change the database behind a read-only audit connection."""
+    with sqlite3.connect(conn.execute("pragma database_list").fetchone()[2]) as db:
+        db.executemany(sql, rows) if rows else db.execute(sql)
+
+
 def test_english_subs_on_french_audio_lists_every_english_track(french_series: sqlite3.Connection) -> None:
-    items = audit.english_subs_on_french_audio(french_series)
+    items = audit.english_subs_on_french_audio(audit.policy_items(french_series))
     assert [[s.path for s in audit.english_subtitles(item)] for item in items] == [
         ["/media/TV/Bref/e1.en.srt"],
         ["/media/TV/Bref/e2.en.srt", ""],
     ]
-    assert audit.english_subs_french_audio_findings(french_series) == [
+    assert audit.english_subs_french_audio_findings(audit.policy_items(french_series)) == [
         "Bref: 2 items (eng embedded forced x1, eng sidecar x2)"
     ]
 
 
 def test_subtitle_policy_findings_counts_per_show(french_series: sqlite3.Connection) -> None:
-    assert audit.subtitle_policy_findings(french_series) == [
+    items = list(audit.policy_items(french_series))
+    write(french_series, "update Users set RememberSubtitleSelections = 0 where Username = 'b'")
+    assert audit.subtitle_policy_findings(audit.user_settings(french_series), items) == [
         "[a, b: Default eng] Bref: fre audio plays eng sidecar, wants fre x2",
         "[a, b: Default eng] m: eng audio plays none, wants eng x1",
         "[c: Smart fre] Bref: fre audio plays none, wants fre x2",
         "[c: Smart fre] m: eng audio plays none, wants eng x1",
     ]
+    # Other audio settings are evaluated apart, and named.
+    write(french_series, "update Users set PlayDefaultAudioTrack = 1 where Username = 'b'")
+    lines = audit.subtitle_policy_findings(audit.user_settings(french_series), items)
+    assert "[b: Default eng, play default audio] Bref: eng audio plays eng sidecar, wants eng x2" not in lines
+    assert "[b: Default eng, play default audio] m: fre audio plays none, wants fre (no full fre subtitle) x1" in lines
+
+
+def test_remembered_findings_name_what_overrides_the_settings(french_series: sqlite3.Connection) -> None:
+    write(french_series, "update Users set SubtitleMode = 1")  # Always
+    write(
+        french_series,
+        "insert into UserData (ItemId, UserId, CustomDataKey, AudioStreamIndex, SubtitleStreamIndex, LastPlayedDate)"
+        " values (?, ?, ?, ?, ?, ?)",
+        [
+            ("e1", "ua", "k", None, -1, "2026-01-01"),  # subtitles off
+            ("e2", "ua", "k", 2, 0, "2026-01-01"),  # the English dub and its subtitle
+            ("e2", "ua", "old", None, -1, None),  # an older key, which playback no longer updates
+            ("m", "ua", "k", None, 9, "2026-01-01"),  # a stream that is gone: Jellyfin ignores it
+            ("e1", "ub", "k", None, 0, "2026-01-01"),  # the subtitle the settings pick anyway
+            ("e1", "uc", "k", None, -1, "2026-01-01"),  # Remember subtitle selections is off
+        ],
+    )  # fmt: skip
+    write(french_series, "update Users set RememberSubtitleSelections = 0 where Username = 'c'")
+    users, items = audit.user_settings(french_series), list(audit.policy_items(french_series))
+    assert audit.remembered_findings(users, items, audit.remembered_selections(french_series)) == [
+        "[a] Bref: audio eng embedded instead of fre embedded x1",
+        "[a] Bref: subtitle off instead of eng sidecar x1",
+    ]
+
+
+def test_remembered_full_subtitle_does_not_apply_under_only_forced() -> None:
+    audio, full, forced = stream("audio", "eng"), stream("sub", "eng"), stream("sub", "eng", "forced")
+    item = audit.PolicyItem(
+        "Show", "/m.mkv", "eng", [audio, full._replace(stream_index=1), forced._replace(stream_index=2)]
+    )
+    user = audit.UserSettings("a", ONLY_FORCED, "eng", "OriginalLanguage", False, True, True)
+    assert audit.jellyfin_tracks(item, user, (None, 1))[1] == forced._replace(stream_index=2)
+    assert audit.jellyfin_tracks(item, user, (None, -1))[1] is None
+    assert audit.jellyfin_tracks(item, user._replace(mode=NONE), (None, 1))[1] is None
 
 
 def episode(season: int, number: int, title: str, runtime: int = 22) -> dict[str, Any]:
