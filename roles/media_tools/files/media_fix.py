@@ -191,8 +191,8 @@ def plan_tracks(
     """mkvpropedit edits, keyed by track number, and notes for one file's `mkvmerge -J` output.
 
     target: the original language (ISO 639-2/B). Its first main track becomes the
-    only default audio when the current default is another language or several
-    tracks are default. tag_single: tag a lone untagged audio track with target.
+    only default audio when the current default is another language, a
+    commentary or description track, or several tracks are default. tag_single: tag a lone untagged audio track with target.
     Subtitles outside keep_subs lose default and forced; untagged subtitle
     defaults go too when the audio default moves.
     """
@@ -205,16 +205,14 @@ def plan_tracks(
 
     lang = track_language
 
+    def secondary(track: dict[str, Any]) -> bool:
+        return any(m in (track["properties"].get("track_name") or "").lower() for m in SECONDARY_AUDIO)
+
     audio = [t for t in info["tracks"] if t["type"] == "audio"]
     defaults = [t for t in audio if t["properties"].get("default_track")]
     audio_moved = False
-    if target and (len(defaults) != 1 or lang(defaults[0]) != target):
-        main = [
-            t
-            for t in audio
-            if lang(t) in (target, "mul")
-            and not any(m in (t["properties"].get("track_name") or "").lower() for m in SECONDARY_AUDIO)
-        ]
+    if target and (len(defaults) != 1 or lang(defaults[0]) != target or secondary(defaults[0])):
+        main = [t for t in audio if lang(t) in (target, "mul") and not secondary(t)]
         if main:
             for track in audio:
                 want = int(track is main[0])

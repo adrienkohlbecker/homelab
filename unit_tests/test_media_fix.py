@@ -48,6 +48,14 @@ def test_plan_tracks_moves_the_default_to_the_original_language() -> None:
     assert notes == ["audio default -> jpn track 4", "und subtitle not default", "chi subtitle unforced"]
 
 
+def test_plan_tracks_moves_the_default_off_a_commentary_in_the_right_language() -> None:
+    edits, notes = plan(
+        [track(1, "audio", "jpn", default=True, track_name="Director's Commentary"), track(2, "audio", "jpn")], "jpn"
+    )
+    assert edits == {1: ["flag-default=0"], 2: ["flag-default=1"]}
+    assert notes == ["audio default -> jpn track 2"]
+
+
 def test_plan_tracks_leaves_files_without_the_original_alone() -> None:
     edits, notes = plan([track(1, "audio", "fre", default=True)], "jpn")
     assert edits == {}
