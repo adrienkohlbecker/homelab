@@ -74,6 +74,16 @@ LANGUAGE_CODES = {
     "Swedish": "swe", "Tagalog": "tgl", "Tamil": "tam", "Telugu": "tel", "Thai": "tha",
     "Turkish": "tur", "Ukrainian": "ukr", "Vietnamese": "vie",
 }  # fmt: skip
+# TMDB original_language codes (ISO 639-1, plus TMDB's "cn" for Cantonese),
+# which Jellyfin stores as OriginalLanguage, for the LANGUAGE_CODES languages.
+TMDB_LANGUAGE_CODES = {
+    "ar": "ara", "bn": "ben", "bg": "bul", "cn": "chi", "zh": "chi", "ca": "cat", "hr": "hrv", "cs": "cze",
+    "da": "dan", "nl": "dut", "en": "eng", "et": "est", "fi": "fin", "fr": "fre", "de": "ger", "el": "gre",
+    "he": "heb", "hi": "hin", "hu": "hun", "is": "ice", "id": "ind", "it": "ita", "ja": "jpn", "ko": "kor",
+    "lv": "lav", "lt": "lit", "ms": "may", "ml": "mal", "no": "nor", "nb": "nor", "fa": "per", "pl": "pol",
+    "pt": "por", "ro": "rum", "ru": "rus", "sr": "srp", "sk": "slo", "sl": "slv", "es": "spa", "sv": "swe",
+    "tl": "tgl", "ta": "tam", "te": "tel", "th": "tha", "tr": "tur", "uk": "ukr", "vi": "vie",
+}  # fmt: skip
 UNTAGGED = {"", "und", "unk", "zxx"}
 SECONDARY_AUDIO = ("comment", "descri", "(ad)", "compatib")
 STANDARD_FPS = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)]
@@ -241,6 +251,18 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
         where (b.Type like '%.Movie' or b.Type like '%.Series') and b.IsVirtualItem = 0
           and not exists (select 1 from BaseItemProviders p where p.ItemId = b.Id and p.ProviderId in ('Tmdb', 'Tvdb', 'Imdb'))
         order by 1"""),
+    ("no_original_language", "Movie or series without an original language in Jellyfin (media_fix metadata"
+                             " refreshes them; until then original-language playback falls back to the default track)",
+     """select b.Name || coalesce(' (' || b.ProductionYear || ')', '') from BaseItems b
+        where (b.Type like '%.Movie' or b.Type like '%.Series') and b.IsVirtualItem = 0
+          and coalesce(b.OriginalLanguage, '') = ''
+        order by 1"""),
+    ("audio_preference", "Users not set to original-language audio without the default-track override"
+                         " (media_fix users sets it)",
+     """select Username || ': ' || coalesce(nullif(AudioLanguagePreference, ''), 'any language')
+               || case when PlayDefaultAudioTrack then ', play default track' else '' end
+        from Users where coalesce(AudioLanguagePreference, '') != 'OriginalLanguage' or PlayDefaultAudioTrack
+        order by 1"""),
     ("no_artwork", "Movie or series without a poster or overview",
      """select b.Name || ' --' ||
                case when not exists (select 1 from BaseItemImageInfos im where im.ItemId = b.Id and im.ImageType = 0)
@@ -361,6 +383,28 @@ def original_language_findings(
         "untagged_audio": [f"{show}: original {code} x{n}" for (show, code), n in untagged.most_common()],
         "unmapped_language": [f"{name} x{n} (add to LANGUAGE_CODES)" for name, n in unmapped.most_common()],
     }
+
+
+def metadata_language_findings(
+    titles: Iterable[tuple[str, str, str]], original_of: Callable[[str], str | None]
+) -> list[str]:
+    """Movies and series whose Jellyfin original language disagrees with Sonarr/Radarr.
+
+    `titles` holds (name, path, Jellyfin OriginalLanguage) with series paths
+    ending in "/" so they match the Sonarr series prefix. Titles either side
+    leaves blank or unmapped are skipped: no_original_language and
+    unmapped_language report those.
+    """
+    lines = []
+    for name, path, language in titles:
+        arr_name = original_of(path)
+        expected = LANGUAGE_CODES.get(arr_name or "")
+        if not expected or not language:
+            continue
+        actual = TMDB_LANGUAGE_CODES.get(language)
+        if actual != expected:
+            lines.append(f"{name}: Jellyfin {language}{'' if actual else ' (unmapped)'}, Sonarr/Radarr {arr_name}")
+    return sorted(lines)
 
 
 # --- Bazarr -------------------------------------------------------------------
@@ -991,6 +1035,16 @@ def audit(args: argparse.Namespace) -> None:
         args.limit,
     )
     print_section("unmapped_language", "Original language name with no code", language["unmapped_language"], 0)
+    titles = conn.execute(
+        """select Name, Path || case when Type like '%.Series' then '/' else '' end, OriginalLanguage from BaseItems
+           where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0"""
+    )
+    print_section(
+        "original_language_mismatch",
+        "Jellyfin original language differs from Sonarr/Radarr (fix the TMDB match in Jellyfin or the arr)",
+        metadata_language_findings(titles, arr.original_language),
+        args.limit,
+    )
     tracking = tracking_findings(jellyfin_paths, arr)
     print_section("untracked", "In Jellyfin, not tracked by Sonarr/Radarr", tracking["untracked"], args.limit)
     print_section("unscanned", "Tracked by Sonarr/Radarr, not in Jellyfin", tracking["unscanned"], args.limit)

@@ -13,7 +13,7 @@ audit = load_repo_module("roles/media_tools/files/media_audit.py", name="media_a
 SCHEMA = """
 create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
   TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
-  ProductionYear integer, IsVirtualItem integer default 0);
+  ProductionYear integer, IsVirtualItem integer default 0, OriginalLanguage text);
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
   AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
@@ -21,12 +21,16 @@ create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType inte
   IsHearingImpaired integer default 0);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
+create table Users (Username text, AudioLanguagePreference text, PlayDefaultAudioTrack integer);
 """
 MOVIE, EPISODE = "MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode"
 
 
 def add_item(db: sqlite3.Connection, item_id: str, kind: str = MOVIE, **fields: object) -> None:
-    row = {"Id": item_id, "Type": kind, "Path": f"/media/{item_id}.mkv", "Name": item_id, "Overview": "x"} | fields
+    row = {
+        "Id": item_id, "Type": kind, "Path": f"/media/{item_id}.mkv", "Name": item_id, "Overview": "x",
+        "OriginalLanguage": "en",
+    } | fields  # fmt: skip
     db.execute(f"insert into BaseItems ({','.join(row)}) values ({','.join('?' * len(row))})", list(row.values()))
     if kind == MOVIE:
         db.execute("insert into BaseItemProviders values (?, 'Tmdb', ?)", (item_id, item_id))
@@ -85,7 +89,11 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "Dubbed", 4, 2, "subrip", Language="eng", Title="English [SDH]")
         add_stream(db, "Dubbed", 5, 2, "subrip", Language="fra", IsForced=1)  # /T spelling of the audio language
 
-        add_item(db, "Unprobed")
+        add_item(db, "Unprobed", OriginalLanguage=None)
+        db.executemany(
+            "insert into Users values (?, ?, ?)",
+            [("Set", "OriginalLanguage", 0), ("Legacy", "eng", 1), ("Blank", "", 0)],
+        )
         db.execute(
             "insert into BaseItems (Id, Type, Path, Name, IsVirtualItem) values ('Ghost', ?, '', 'Ghost', 1)", (MOVIE,)
         )
@@ -167,8 +175,33 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["container"] == ["Dubbed: avi x1"]
     assert result["hi_unflagged_embedded"] == ['Dubbed: eng "English [SDH]" x1']
     assert result["never_probed"] == ["Unprobed -- /media/Unprobed.mkv"]
+    assert result["no_original_language"] == ["Unprobed"]
+    assert result["audio_preference"] == ["Blank: any language", "Legacy: eng, play default track"]
     assert result["untitled_episodes"] == ["Anime: 1"]
     assert result["duplicate_episodes"] == ["Anime S1E1 x2"]
+
+
+def test_metadata_language_flags_disagreements_with_the_arrs() -> None:
+    arr = {
+        "/m/a.mkv": "English",
+        "/tv/B/": "Japanese",
+        "/tv/C/": "Cantonese",
+        "/m/d.mkv": "Klingon",
+        "/m/e.mkv": "French",
+    }
+    titles = [
+        ("A", "/m/a.mkv", "en"),
+        ("B", "/tv/B/", "en"),
+        ("C", "/tv/C/", "cn"),
+        ("D", "/m/d.mkv", "tlh"),
+        ("E", "/m/e.mkv", "xx"),
+        ("F", "/m/f.mkv", "fr"),
+        ("G", "/m/e.mkv", None),
+    ]
+    assert audit.metadata_language_findings(titles, arr.get) == [
+        "B: Jellyfin en, Sonarr/Radarr Japanese",
+        "E: Jellyfin xx (unmapped), Sonarr/Radarr French",
+    ]
 
 
 def test_sql_checks_ignore_the_clean_item(library: sqlite3.Connection) -> None:

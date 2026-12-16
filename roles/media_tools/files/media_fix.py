@@ -39,6 +39,8 @@ a remux checks every video packet survived before it replaces the source.
              (unmonitoring may be deliberate); --grab instead
              picks the best release now, skipping titles matching --exclude.
   rescan     ask Sonarr, Radarr, Jellyfin, and Bazarr to rescan after changes
+  users      set every Jellyfin user to original-language audio
+  metadata   refresh movies and series Jellyfin has no original language for
 """
 
 import argparse
@@ -712,6 +714,53 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
     print("rescans queued in Sonarr, Radarr, Jellyfin, and Bazarr")
 
 
+# --- users / metadata ----------------------------------------------------------
+
+# Jellyfin 12's original-language audio: with PlayDefaultAudioTrack off, an
+# item whose OriginalLanguage is known plays that language's track even when
+# the file flags a dub as default, and an item without one falls back to the
+# default flag (MediaSourceManager.SetDefaultAudioStreamIndex).
+ORIGINAL_AUDIO = {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}
+
+
+def cmd_users(args: argparse.Namespace) -> None:
+    config = audit.load_config()
+    changed = 0
+    for user in audit.jellyfin_request(config, "/Users"):
+        current = user["Configuration"]
+        if all(current.get(key) == value for key, value in ORIGINAL_AUDIO.items()):
+            continue
+        changed += 1
+        before = {key: current.get(key) for key in ORIGINAL_AUDIO}
+        print(f"{user['Name']}: {before} -> {ORIGINAL_AUDIO}")
+        if args.apply:
+            audit.jellyfin_request(config, f"/Users/{user['Id']}/Configuration", "POST", current | ORIGINAL_AUDIO)
+    print(f"{changed} users {'changed' if args.apply else 'to change (rerun with --apply)'}")
+
+
+def cmd_metadata(args: argparse.Namespace) -> None:
+    """Refresh movies and series that have no original language, filling only empty fields."""
+    conn = audit.connect(audit.JELLYFIN_DB)
+    rows = conn.execute(
+        """select Id, Name from BaseItems
+           where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0
+             and coalesce(OriginalLanguage, '') = '' order by Name"""
+    ).fetchall()
+    config = audit.load_config() if args.apply else {}
+    for item_id, name in rows:
+        print(name)
+        if args.apply:
+            # FullRefresh re-queries the providers; without replaceAllMetadata
+            # Jellyfin only fills empty fields, so edited metadata survives.
+            audit.jellyfin_request(
+                config,
+                f"/Items/{item_id}/Refresh?metadataRefreshMode=FullRefresh&imageRefreshMode=Default"
+                "&replaceAllMetadata=false&replaceAllImages=false",
+                "POST",
+            )
+    print(f"{len(rows)} items {'queued for refresh' if args.apply else 'to refresh (rerun with --apply)'}")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -780,7 +829,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, Jellyfin, and Bazarr library rescans")
     rescan.set_defaults(func=cmd_rescan)
 
-    for command in (tracks, fps, remux, dovi, subtitles, hi, replace_hi, redownload_subs, trickplay, redownload):
+    users = sub.add_parser("users", help="set every Jellyfin user to original-language audio")
+    users.set_defaults(func=cmd_users)
+
+    metadata = sub.add_parser("metadata", help="refresh movies and series that lack an original language")
+    metadata.set_defaults(func=cmd_metadata)
+
+    for command in (
+        tracks, fps, remux, dovi, subtitles, hi, replace_hi, redownload_subs, trickplay, redownload, users, metadata,
+    ):  # fmt: skip
         command.add_argument("--apply", action="store_true", help="make the changes (default: print the plan)")
     return parser.parse_args(argv)
 

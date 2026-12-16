@@ -1,6 +1,7 @@
 """Unit tests for roles/media_tools/files/media_fix.py."""
 
 import argparse
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -313,3 +314,59 @@ def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
          ids | {"language": "en", "forced": "False", "hi": "True", "path": "/media/TV/Show/e1.en.hi.srt"}),
         ("/episodes/subtitles", "PATCH", ids | {"language": "en", "forced": "False", "hi": "False"}),
     ]  # fmt: skip
+
+
+def test_cmd_users_sets_original_language_audio_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    users = [
+        {"Id": "a", "Name": "Done", "Configuration": {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}},
+        {"Id": "b", "Name": "Legacy", "Configuration": {"AudioLanguagePreference": "eng", "PlayDefaultAudioTrack": True, "SubtitleMode": "Default"}},
+    ]  # fmt: skip
+    calls: list[tuple[str, str, Any]] = []
+
+    def request(_config: dict[str, str], path: str, method: str = "GET", body: Any = None) -> Any:
+        calls.append((path, method, body))
+        return users if path == "/Users" else None
+
+    monkeypatch.setattr(audit, "load_config", dict)
+    monkeypatch.setattr(audit, "jellyfin_request", request)
+    fix.cmd_users(argparse.Namespace(apply=False))
+    assert [c for c in calls if c[1] != "GET"] == []
+    fix.cmd_users(argparse.Namespace(apply=True))
+    assert [c for c in calls if c[1] != "GET"] == [
+        ("/Users/b/Configuration", "POST",
+         {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False, "SubtitleMode": "Default"}),
+    ]  # fmt: skip
+
+
+def test_cmd_metadata_refreshes_items_without_an_original_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "jellyfin.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
+                 TotalBitrate integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
+                 ProductionYear integer, IsVirtualItem integer default 0, OriginalLanguage text);
+               create table MediaStreamInfos (ItemId text, StreamType integer, Language text);"""
+        )
+        conn.executemany(
+            "insert into BaseItems (Id, Type, Name, IsVirtualItem, OriginalLanguage) values (?, ?, ?, ?, ?)",
+            [
+                ("m1", "MediaBrowser.Controller.Entities.Movies.Movie", "Known", 0, "en"),
+                ("m2", "MediaBrowser.Controller.Entities.Movies.Movie", "Missing", 0, None),
+                ("s1", "MediaBrowser.Controller.Entities.TV.Series", "Show", 0, ""),
+                ("e1", "MediaBrowser.Controller.Entities.TV.Episode", "Episode", 0, None),
+                ("v1", "MediaBrowser.Controller.Entities.Movies.Movie", "Virtual", 1, None),
+            ],
+        )
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(audit, "JELLYFIN_DB", str(db))
+    monkeypatch.setattr(audit, "load_config", dict)
+    monkeypatch.setattr(
+        audit, "jellyfin_request", lambda _c, path, method="GET", body=None: calls.append((path, method))
+    )
+    fix.cmd_metadata(argparse.Namespace(apply=False))
+    assert calls == []
+    fix.cmd_metadata(argparse.Namespace(apply=True))
+    assert [path.split("?")[0] for path, _method in calls] == ["/Items/m2/Refresh", "/Items/s1/Refresh"]
+    assert all("replaceAllMetadata=false" in path and method == "POST" for path, method in calls)
