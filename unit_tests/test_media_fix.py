@@ -177,44 +177,6 @@ def test_convert_subtitle_refuses_bytes_invalid_in_the_encoding(tmp_path: Path) 
     assert sub.read_bytes() == b"\x81\x8d"
 
 
-def release(title: str, score: int, episodes: list[int] | None = None, **extra: Any) -> dict[str, Any]:
-    return {"title": title, "customFormatScore": score, "episodeNumbers": episodes or [], "guid": title} | extra
-
-
-def test_pick_releases_prefers_season_packs_and_skips_excluded_titles() -> None:
-    releases = [
-        release("Show.S01E01.DVDRip.XviD-OLD", 9000, [1]),
-        release("Show.S01E01.1080p.WEB.h264-NEW", 5000, [1]),
-        release("Show.S01.1080p.BluRay.x264-PACK", 100, fullSeason=True),
-        release("Show.S01E02.720p.HDTV.x264-REJ", 8000, [2], rejections=["Release is in the blocklist"]),
-    ]
-    assert [r["title"] for r in fix.pick_releases(releases, {1, 2}, fix.DEFAULT_EXCLUDE)] == [
-        "Show.S01.1080p.BluRay.x264-PACK"
-    ]
-
-
-def test_pick_releases_covers_episodes_and_accepts_upgrade_only_rejections() -> None:
-    releases = [
-        release(
-            "Show.S01E01.1080p.WEB.x264-A",
-            50,
-            [1],
-            rejections=["Existing file on disk is of equal or higher preference"],
-        ),
-        release("Show.S01E01.720p.WEB.x264-B", 10, [1]),
-        release("Show.S01E02.Hi10P.1080p-C", 90, [2]),
-        release("Show.S01E02.1080p.10bit.x264-D", 80, [2]),
-    ]
-    assert [r["title"] for r in fix.pick_releases(releases, {1, 2}, fix.DEFAULT_EXCLUDE)] == [
-        "Show.S01E01.1080p.WEB.x264-A"
-    ]
-
-
-def test_pick_releases_for_a_movie_takes_the_single_best() -> None:
-    releases = [release("Film.2005.DivX-X", 999, []), release("Film.2005.1080p-Y", 1), release("Film.2005.720p-Z", 0)]
-    assert fix.pick_releases(releases, None, fix.DEFAULT_EXCLUDE) == [releases[1]]
-
-
 def test_hi_name_flags_before_the_extension() -> None:
     assert fix.hi_name("e1.en.srt") == "e1.en.hi.srt"
     assert fix.hi_name("e1.eng.0.ass") == "e1.eng.0.hi.ass"

@@ -33,11 +33,11 @@ a remux checks every video packet survived before it replaces the source.
   trickplay  delete trickplay folders whose media file is gone
   redownload have Sonarr/Radarr replace what no repair fixes (Xvid, AVI,
              decode errors). It never deletes the current file: --apply runs
-             the arr's own search, which grabs only a better-scoring release,
-             so without one the item stays in Wanted > Cutoff Unmet for RSS to
-             upgrade later. Unmonitored items are skipped unless --monitor
-             (unmonitoring may be deliberate); --grab instead
-             picks the best release now, skipping titles matching --exclude.
+             the arr's own search, which grabs only a release its quality
+             profile prefers, so without one the file stays until RSS finds an
+             upgrade (if the cutoff is unmet) or the profile changes.
+             Unmonitored items are skipped unless --monitor (unmonitoring may
+             be deliberate).
   rescan     ask Sonarr, Radarr, Jellyfin, and Bazarr to rescan after changes
   users      set every Jellyfin user to original-language audio
   metadata   refresh movies and series Jellyfin has no original language for
@@ -46,7 +46,6 @@ a remux checks every video packet survived before it replaces the source.
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -557,9 +556,6 @@ REDOWNLOAD_QUERIES = {
     "container": "select Path from items where Ext not in ('mkv', 'mp4', 'm4v')",
     "dv_el": "select i.Path from items i join v on v.ItemId = i.Id where v.DvProfile = 7",
 }
-DEFAULT_EXCLUDE = r"(?i)\b(xvid|divx|hi10p?|10.?bit.*(x264|h\.?264|avc)|(x264|h\.?264|avc).*10.?bit)\b"
-# Rejections that only say the release does not beat the current file; --grab overrides those on purpose.
-UPGRADE_REJECTION = re.compile(r"(?i)existing file|cutoff|upgrade|not wanted in profile|custom format score")
 
 
 def audit_paths(keys: list[str]) -> list[str]:
@@ -572,42 +568,6 @@ def audit_paths(keys: list[str]) -> list[str]:
         else:
             paths |= {path for (path,) in conn.execute(REDOWNLOAD_QUERIES[key])}
     return sorted(paths)
-
-
-def pick_releases(releases: list[dict[str, Any]], wanted: set[int] | None, exclude: str) -> list[dict[str, Any]]:
-    """Best releases covering the wanted episodes (None: a movie), skipping excluded titles.
-
-    A release qualifies when every rejection only says it does not beat the
-    current file. Full-season packs come first, then higher custom format
-    score; each pick must cover an episode not covered yet.
-    """
-    pattern = re.compile(exclude)
-    usable = [
-        r
-        for r in releases
-        if r.get("downloadAllowed", True)
-        and not pattern.search(r["title"])
-        and all(UPGRADE_REJECTION.search(reason) for reason in r.get("rejections") or [])
-    ]
-    usable.sort(key=lambda r: (bool(r.get("fullSeason")), r.get("customFormatScore", 0)), reverse=True)
-    if wanted is None:
-        return usable[:1]
-    picks, covered = [], set()
-    for release in usable:
-        episodes = set(release.get("mappedEpisodeNumbers") or release.get("episodeNumbers") or [])
-        if release.get("fullSeason"):
-            episodes = set(wanted)
-        if episodes & (wanted - covered):
-            picks.append(release)
-            covered |= episodes & wanted
-        if covered >= wanted:
-            break
-    return picks
-
-
-def describe_release(release: dict[str, Any]) -> str:
-    quality = release.get("quality", {}).get("quality", {}).get("name", "?")
-    return f"{release['title']} [{quality}, score {release.get('customFormatScore', 0)}]"
 
 
 def sonarr_targets(base: str, paths: set[str]) -> dict[tuple[int, int], list[dict[str, Any]]]:
@@ -634,6 +594,12 @@ def radarr_targets(base: str, paths: set[str]) -> list[dict[str, Any]]:
     return [m for m in audit.arr_get("radarr", base, "/movie") if (m.get("movieFile") or {}).get("path") in paths]
 
 
+SEARCH_QUEUED = (
+    "    search queued; the arr grabs only a release its quality profile prefers"
+    " (check Activity > Queue, or Wanted > Cutoff Unmet for later upgrades)"
+)
+
+
 def file_summary(file: dict[str, Any]) -> str:
     quality = file.get("quality", {}).get("quality", {}).get("name", "?")
     return f"{quality}, score {file.get('customFormatScore', '?')}"
@@ -647,7 +613,7 @@ def cmd_redownload(args: argparse.Namespace) -> None:
     sonarr, radarr = config["sonarr"], config["radarr"]
     found: set[str] = set()
 
-    for (series_id, season), episodes in sorted(sonarr_targets(sonarr, paths).items()):
+    for (_series_id, season), episodes in sorted(sonarr_targets(sonarr, paths).items()):
         found |= {e["file"]["path"] for e in episodes}
         numbers = sorted(e["episodeNumber"] for e in episodes)
         print(f"{episodes[0]['seriesTitle']} S{season:02d} E{','.join(map(str, numbers))}: "
@@ -659,21 +625,11 @@ def cmd_redownload(args: argparse.Namespace) -> None:
             audit.arr_request("sonarr", sonarr, "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": True})
         else:
             ids = [e["id"] for e in episodes if e["monitored"]]
-            numbers = sorted(e["episodeNumber"] for e in episodes if e["monitored"])
             if not ids:
                 print("    unmonitored; skipped (--monitor to include)")
                 continue
-        if args.grab:
-            releases = audit.arr_get("sonarr", sonarr, f"/release?seriesId={series_id}&seasonNumber={season}")
-            picks = pick_releases(releases, set(numbers), args.exclude)
-            for release in picks:
-                audit.arr_request("sonarr", sonarr, "/release", "POST", {"guid": release["guid"], "indexerId": release["indexerId"]})  # fmt: skip
-                print(f"    grabbed {describe_release(release)}")
-            if not picks:
-                print("    no usable release; still monitored, so RSS can upgrade it later")
-        else:
-            audit.arr_request("sonarr", sonarr, "/command", "POST", {"name": "EpisodeSearch", "episodeIds": ids})
-            print("    search queued; without a better release it stays in Wanted > Cutoff Unmet")
+        audit.arr_request("sonarr", sonarr, "/command", "POST", {"name": "EpisodeSearch", "episodeIds": ids})
+        print(SEARCH_QUEUED)
 
     for movie in radarr_targets(radarr, paths):
         found.add(movie["movieFile"]["path"])
@@ -686,22 +642,13 @@ def cmd_redownload(args: argparse.Namespace) -> None:
         elif not movie["monitored"]:
             print("    unmonitored; skipped (--monitor to include)")
             continue
-        if args.grab:
-            releases = audit.arr_get("radarr", radarr, f"/release?movieId={movie['id']}")
-            picks = pick_releases(releases, None, args.exclude)
-            for release in picks:
-                audit.arr_request("radarr", radarr, "/release", "POST", {"guid": release["guid"], "indexerId": release["indexerId"]})  # fmt: skip
-                print(f"    grabbed {describe_release(release)}")
-            if not picks:
-                print("    no usable release; still monitored, so RSS can upgrade it later")
-        else:
-            audit.arr_request("radarr", radarr, "/command", "POST", {"name": "MoviesSearch", "movieIds": [movie["id"]]})
-            print("    search queued; without a better release it stays in Wanted > Cutoff Unmet")
+        audit.arr_request("radarr", radarr, "/command", "POST", {"name": "MoviesSearch", "movieIds": [movie["id"]]})
+        print(SEARCH_QUEUED)
 
     for path in sorted(paths - found):
         print(f"not tracked by Sonarr/Radarr: {path}")
     if not args.apply:
-        print("dry run: rerun with --apply to search (or --apply --grab to pick a release now)")
+        print("dry run: rerun with --apply to search")
 
 
 def cmd_rescan(_args: argparse.Namespace) -> None:
@@ -819,10 +766,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         choices=[*REDOWNLOAD_QUERIES, "decode_errors"],
         help="also take every file an audit check flags (repeatable)",
     )
-    redownload.add_argument(
-        "--grab", action="store_true", help="search now and grab the best release even if it scores lower"
-    )
-    redownload.add_argument("--exclude", default=DEFAULT_EXCLUDE, help="regex of release titles --grab skips")
     redownload.add_argument("--monitor", action="store_true", help="monitor unmonitored items instead of skipping them")
     redownload.set_defaults(func=cmd_redownload)
 
