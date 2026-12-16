@@ -53,9 +53,10 @@ sabnzbd_image:       docker.io/linuxserver/sabnzbd:5.2.0  # 2026-12-14
 seerr_image:         ghcr.io/seerr-team/seerr:v3.5.2  # 2026-11-12
 
 # Tecnativa's docker-socket-proxy: a minimal HAProxy that filters the Docker
-# API by method/section. Pinned to a release tag; the image is multi-arch
-# (amd64 + arm64).
-socket_proxy_image:  ghcr.io/tecnativa/docker-socket-proxy:v0.4.2  # 2025-12-16
+# API by method/section; the image is multi-arch (amd64 + arm64). Upstream
+# supports only the rolling `lts`/`3.4` tags (HAProxy line), rebuilt weekly,
+# so pin the `3.4` index digest and refresh it at each versions audit.
+socket_proxy_image:  ghcr.io/tecnativa/docker-socket-proxy:3.4@sha256:0467aabfeed03217eda01a041ac7b207d764370658c6f3e1d48a08cbe2d8204d  # 2026-12-16
 
 sonarr_image:        docker.io/linuxserver/sonarr:4.0.20  # 2026-09-16
 transmission_image:  docker.io/linuxserver/transmission:4.1.5  # 2026-12-08
