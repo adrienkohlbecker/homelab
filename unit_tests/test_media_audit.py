@@ -1,0 +1,207 @@
+"""Unit tests for mise-tasks/media/audit.py."""
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+from conftest import load_repo_module
+
+audit = load_repo_module("mise-tasks/media/audit.py", name="media_audit")
+
+SCHEMA = """
+create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
+  TotalBitrate integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
+  ProductionYear integer, IsVirtualItem integer default 0);
+create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
+  Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
+  DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
+  IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, Title text);
+create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
+create table BaseItemImageInfos (ItemId text, ImageType integer);
+"""
+MOVIE, EPISODE = "MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode"
+
+
+def add_item(db: sqlite3.Connection, item_id: str, kind: str = MOVIE, **fields: object) -> None:
+    row = {"Id": item_id, "Type": kind, "Path": f"/media/{item_id}.mkv", "Name": item_id, "Overview": "x"} | fields
+    db.execute(f"insert into BaseItems ({','.join(row)}) values ({','.join('?' * len(row))})", list(row.values()))
+    if kind == MOVIE:
+        db.execute("insert into BaseItemProviders values (?, 'Tmdb', ?)", (item_id, item_id))
+        db.execute("insert into BaseItemImageInfos values (?, 0)", (item_id,))
+
+
+def add_stream(
+    db: sqlite3.Connection, item_id: str, index: int, stream_type: int, codec: str, **fields: object
+) -> None:
+    row = {"ItemId": item_id, "StreamIndex": index, "StreamType": stream_type, "Codec": codec} | fields
+    db.execute(
+        f"insert into MediaStreamInfos ({','.join(row)}) values ({','.join('?' * len(row))})", list(row.values())
+    )
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> sqlite3.Connection:
+    """A small library with one clean movie and one known defect per check."""
+    path = tmp_path / "jellyfin.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        add_item(db, "Clean")
+        add_stream(db, "Clean", 0, 1, "hevc", RealFrameRate=23.976, DvProfile=8, DvBlSignalCompatibilityId=1)
+        add_stream(db, "Clean", 1, 0, "eac3", Language="eng", IsDefault=1)
+        add_stream(db, "Clean", 2, 0, "ac3", Language="eng", Title="Commentary")
+        add_stream(db, "Clean", 3, 2, "subrip", Language="fra", IsDefault=1)  # /T spelling of an allowed language
+
+        add_item(db, "Patched", Name="Dovi")
+        add_stream(db, "Patched", 0, 1, "hevc", RealFrameRate=24.0, DvProfile=8, DvBlSignalCompatibilityId=6)
+        add_stream(db, "Patched", 1, 0, "truehd", Language="eng", IsDefault=1)
+
+        for episode, title in ((1, "Pilot"), (1, "Pilot again"), (2, "")):
+            item_id = f"Anime{episode}{title}"
+            add_item(db, item_id, EPISODE, SeriesName="Anime", ParentIndexNumber=1, IndexNumber=episode, Name=title)
+            add_stream(db, item_id, 0, 1, "h264", Profile="High 10", BitDepth=10, RealFrameRate=23.81)
+            add_stream(db, item_id, 1, 0, "aac", Language="jpn", IsDefault=1)
+            add_stream(db, item_id, 2, 2, "ass", Language="eng")
+
+        add_item(db, "Dubbed", Path="/media/Dubbed.avi")
+        add_stream(db, "Dubbed", 0, 1, "mpeg4", Profile="Advanced Simple Profile", RealFrameRate=25.0)
+        add_stream(db, "Dubbed", 1, 0, "ac3", Language="fre", IsDefault=1)
+        add_stream(db, "Dubbed", 2, 0, "vorbis", Language="jpn")
+        add_stream(db, "Dubbed", 3, 2, "PGSSUB", Language="chi", IsForced=1)
+
+        add_item(db, "Unprobed")
+        db.execute(
+            "insert into BaseItems (Id, Type, Path, Name, IsVirtualItem) values ('Ghost', ?, '', 'Ghost', 1)", (MOVIE,)
+        )
+    return audit.connect(str(path))
+
+
+def findings(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    return {key: lines for key, _title, lines in audit.run_sql_checks(conn, ["eng", "fre"])}
+
+
+def test_connect_opens_the_database_read_only(library: sqlite3.Connection) -> None:
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        library.execute("delete from BaseItems")
+
+
+def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> None:
+    result = findings(library)
+    assert result["dv_invalid"] == ["Dovi -- P8 compat 6"]
+    assert result["video_codec"] == ["mpeg4 Advanced Simple Profile: 1 -- e.g. Dubbed"]
+    assert result["hi10p"] == ["Anime: 3"]
+    assert result["odd_fps"] == ["Anime: 23.810 fps x3"]
+    assert result["audio_codec"] == ["vorbis: 1 items -- e.g. Dubbed"]
+    assert result["foreign_subs"] == ["Dubbed: chi forced x1"]
+    assert result["image_subs_default"] == ["Dubbed: 1"]
+    assert result["ass_subs"] == ["Anime: 3"]
+    assert result["container"] == ["Dubbed: avi x1"]
+    assert result["never_probed"] == ["Unprobed -- /media/Unprobed.mkv"]
+    assert result["untitled_episodes"] == ["Anime: 1"]
+    assert result["duplicate_episodes"] == ["Anime S1E1 x2"]
+
+
+def test_sql_checks_ignore_the_clean_item(library: sqlite3.Connection) -> None:
+    for key, lines in findings(library).items():
+        assert not [line for line in lines if "Clean" in line], key
+
+
+def test_original_language_flags_dubs_and_missing_originals(library: sqlite3.Connection) -> None:
+    originals = {"/media/Clean.mkv": "English", "/media/Dubbed.avi": "Japanese", "/media/Patched.mkv": "Klingon"}
+    result = audit.original_language_findings(audit.audio_tracks(library), originals.get)
+    assert result == {
+        "dubbed_default": ["Dubbed: default fre, original jpn x1"],
+        "no_original_audio": [],
+        "unmapped_language": ["Klingon x1 (add to LANGUAGE_CODES)"],
+    }
+
+
+def test_original_language_skips_commentary_untagged_and_multilingual() -> None:
+    items = {
+        "/commentary": ("A", "A", [("eng", True, "Commentary"), ("fre", False, "")]),
+        "/untagged": ("B", "B", [("und", True, "")]),
+        "/mul": ("C", "C", [("mul", True, ""), ("spa", False, "")]),
+    }
+    result = audit.original_language_findings(items, lambda _path: "English")
+    assert result["no_original_audio"] == ["A: has fre, original eng x1"]
+    assert result["dubbed_default"] == []
+
+
+def test_tracking_compares_jellyfin_with_sonarr_and_radarr() -> None:
+    arr = audit.ArrLibrary(
+        movies=[{"movieFile": {"path": "/media/Movies/A/a.mkv"}, "originalLanguage": {"name": "French"}}],
+        series=[{"path": "/media/TV/Show", "originalLanguage": {"name": "Korean"}}],
+        episode_files=["/media/TV/Show/S01/e1.mkv", "/media/TV/Show/S01/e2.mkv"],
+    )
+    assert arr.original_language("/media/TV/Show/S01/e9.mkv") == "Korean"
+    assert arr.original_language("/media/TV/Shower/e1.mkv") is None
+    result = audit.tracking_findings(
+        {"/media/Movies/A/a.mkv": "A", "/media/TV/Show/S01/e1.mkv": "Show", "/media/TV/Show/x.mkv": "Show"}, arr
+    )
+    assert result == {"untracked": ["Show: 1"], "unscanned": ["/media/TV/Show/S01: 1"]}
+
+
+@pytest.mark.parametrize(
+    ("name", "head", "expected"),
+    [
+        ("a.mkv", b"\x1a\x45\xdf\xa3" + bytes(185), None),
+        ("a.mp4", b"\0\0\0\x20ftypisom" + bytes(177), None),
+        ("a.mkv", b"\0\0\0\x20ftypisom" + bytes(177), "MP4 named .mkv"),
+        ("a.mp4", (b"\x47" + bytes(187)) * 2, "MPEG-TS named .mp4"),
+        ("a.mp4", b"", "empty file"),
+        ("a.avi", b"RIFF" + bytes(185), None),
+    ],
+)
+def test_container_mismatch(name: str, head: bytes, expected: str | None) -> None:
+    assert audit.container_mismatch(name, head) == expected
+
+
+def test_orphan_trickplay_lists_folders_with_stale_previews(tmp_path: Path) -> None:
+    movie = tmp_path / "Movies" / "Film"
+    movie.mkdir(parents=True)
+    (movie / "Film [2160p].mkv").touch()
+    (movie / "Film [2160p].trickplay" / "320").mkdir(parents=True)
+    (movie / "Film [1080p].trickplay").mkdir()
+    (movie / "Film [720p].trickplay").mkdir()
+    assert audit.orphan_trickplay(str(tmp_path)) == ["Movies/Film: 2"]
+
+
+def ebml(element_id: int, payload: bytes) -> bytes:
+    assert len(payload) < 127
+    return element_id.to_bytes((element_id.bit_length() + 7) // 8, "big") + bytes([0x80 | len(payload)]) + payload
+
+
+@pytest.mark.parametrize("duration", [41708333, None])
+def test_matroska_video_default_duration(tmp_path: Path, duration: int | None) -> None:
+    video = ebml(0x83, b"\x01") + (ebml(0x23E383, duration.to_bytes(4, "big")) if duration else b"")
+    tracks = ebml(0xAE, ebml(0x83, b"\x02") + ebml(0x23E383, b"\x01")) + ebml(0xAE, video)
+    path = tmp_path / "a.mkv"
+    path.write_bytes(ebml(0x1A45DFA3, b"") + ebml(0x18538067, ebml(0x1654AE6B, tracks)))
+    assert audit.matroska_video_default_duration(str(path)) == duration
+
+
+def journal_line(event: dict[str, str] | None) -> str:
+    return json.dumps({"MESSAGE": json.dumps(event) if event else None})
+
+
+def test_journal_findings_summarise_transcodes_and_clients() -> None:
+    hls = (
+        '-i file:"/media/Movies/A/a.mkv" -codec:v:0 copy -bsf:v hevc_metadata,remove_dovi -codec:a:0 libfdk_aac -f hls '
+    )
+    lines = [
+        journal_line(None),
+        json.dumps({"MESSAGE": "plain text"}),
+        journal_line({"@t": "2026-12-15T10:00:00", "Arguments": hls}),
+        journal_line({"@t": "2026-12-16T10:00:00", "Arguments": hls}),
+        journal_line({"@t": "2026-12-16T10:00:00", "Arguments": "-f mp4 thumbnail"}),
+        journal_line({"@m": "Playback stopped reported by app Wholphin", "0": "Wholphin"}),
+    ]
+    assert audit.journal_findings(lines) == {
+        "transcodes": ["2026-12-15 x2   remux (Dolby Vision stripped), audio libfdk_aac a.mkv"],
+        "clients": ["Wholphin: 1"],
+    }
+
+
+def test_describe_transcode_flags_tonemap_and_burn_in() -> None:
+    args = '-i file:"/m/b.mkv" -codec:v:0 hevc_qsv -vf "tonemap_vaapi,subtitles=x" -codec:a:0 copy -f hls '
+    assert audit.describe_transcode(args) == ("b.mkv", "video hevc_qsv + SDR tonemap + subtitle burn-in, audio copy")
