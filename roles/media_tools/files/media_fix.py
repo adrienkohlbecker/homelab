@@ -416,7 +416,7 @@ def nearest_rate(path: str) -> tuple[int, int]:
     measured = audit.measured_fps(container_path(path))
     rate = audit.nearest_standard_fps(measured)
     if not rate:
-        raise RuntimeError(f"{path}: measured {measured:.3f} fps, no standard rate within 0.5%; pass --rate")
+        raise RuntimeError(f"{path}: measured {measured:.3f} fps, no clearly nearest standard rate; pass --rate")
     return rate
 
 

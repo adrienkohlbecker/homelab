@@ -1883,14 +1883,21 @@ def measured_fps(path: str) -> float:
     return mean_fps(out.splitlines())
 
 
-# The nearest standard rate is trusted only this close to the measured one.
+# The nearest standard rate is trusted only this close to the measured one,
+# and only when the next nearest is at least twice as far: 24 and 24000/1001
+# are 0.1% apart, well inside the tolerance.
 FPS_TOLERANCE = 0.005
 
 
 def nearest_standard_fps(measured: float) -> tuple[int, int] | None:
-    """The standard rate (num, den) within FPS_TOLERANCE of measured, else None."""
-    num, den = min(STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
-    return (num, den) if measured and abs(num / den - measured) <= FPS_TOLERANCE * measured else None
+    """The standard rate (num, den) clearly nearest measured, within FPS_TOLERANCE; else None."""
+    if not measured:
+        return None
+    nearest, runner_up = sorted(STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))[:2]
+    distance = abs(nearest[0] / nearest[1] - measured)
+    if distance > FPS_TOLERANCE * measured or 2 * distance > abs(runner_up[0] / runner_up[1] - measured):
+        return None
+    return nearest
 
 
 def fps_findings(conn: sqlite3.Connection) -> list[str]:
@@ -1900,7 +1907,9 @@ def fps_findings(conn: sqlite3.Connection) -> list[str]:
         measured = measured_fps(path)
         rate = nearest_standard_fps(measured)
         if not rate:
-            findings.append(f"{title}: declared {declared:.3f}, measured {measured:.3f}, no standard rate within 0.5%")
+            findings.append(
+                f"{title}: declared {declared:.3f}, measured {measured:.3f}, no clearly nearest standard rate"
+            )
             continue
         num, den = rate
         line = f"{title}: declared {declared:.3f}, measured {measured:.3f} (~{num}/{den})"

@@ -305,6 +305,9 @@ def test_note_hardlinks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
 def test_nearest_rate_refuses_an_ambiguous_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(audit, "measured_fps", lambda _path: 23.977)
     assert fix.nearest_rate("/media/TV/a.mkv") == (24000, 1001)
+    monkeypatch.setattr(audit, "measured_fps", lambda _path: 23.988)  # between 24000/1001 and 24
+    with pytest.raises(RuntimeError, match="no clearly nearest standard rate; pass --rate"):
+        fix.nearest_rate("/media/TV/a.mkv")
     monkeypatch.setattr(audit, "measured_fps", lambda _path: 27.0)
     with pytest.raises(RuntimeError, match="pass --rate"):
         fix.nearest_rate("/media/TV/a.mkv")
