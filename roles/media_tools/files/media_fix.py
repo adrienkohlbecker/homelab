@@ -724,7 +724,7 @@ def audit_paths(keys: list[str]) -> list[str]:
     for key in keys:
         if key == "decode_errors":
             cache = audit.load_decode_cache(audit.DECODE_CACHE)
-            paths |= {path for path, entry in cache.items() if entry.get("errors")}
+            paths |= set(audit.current_decode_errors(audit.existing_paths(conn), cache, audit.file_signature))
         else:
             paths |= {path for (path,) in conn.execute(REDOWNLOAD_QUERIES[key])}
     return sorted(paths)

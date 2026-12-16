@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -283,22 +284,69 @@ def test_orphan_trickplay_lists_folders_with_stale_previews(tmp_path: Path) -> N
     ]
 
 
+def entry(signature: list[int], mode: str, *errors: str) -> dict[str, Any]:
+    return {"signature": signature, "mode": mode, "errors": list(errors), "checked": "2026-12-16"}
+
+
 def test_decode_queue_puts_unchecked_files_first_and_skips_current_ones() -> None:
-    cache = {"/b.mkv": {"signature": [1, 1]}, "/c.mkv": {"signature": [9, 9]}}
-    signatures = {"/a.mkv": [5, 5], "/b.mkv": [1, 1], "/c.mkv": [2, 2]}
-    assert audit.decode_queue(["/c.mkv", "/b.mkv", "/a.mkv"], cache, signatures.__getitem__) == ["/a.mkv", "/c.mkv"]
+    cache = {"/b.mkv": entry([1, 1], "tail"), "/c.mkv": entry([9, 9], "full"), "/d.mkv": entry([4, 4], "full")}
+    signatures = {"/a.mkv": [5, 5], "/b.mkv": [1, 1], "/c.mkv": [2, 2], "/d.mkv": [4, 4]}
+    paths = ["/d.mkv", "/c.mkv", "/b.mkv", "/a.mkv"]
+    assert audit.decode_queue(paths, cache, signatures.__getitem__, "tail") == ["/a.mkv", "/c.mkv"]
+    # A tail result does not answer for a full decode; a full one answers for both.
+    assert audit.decode_queue(paths, cache, signatures.__getitem__, "full") == ["/a.mkv", "/b.mkv", "/c.mkv"]
 
 
 def test_decode_cache_round_trip_and_findings(tmp_path: Path) -> None:
     path = str(tmp_path / "decode.json")
     assert audit.load_decode_cache(path) == {}
-    audit.save_json_atomic(path, {"/a.mkv": {"errors": ["moov atom not found"]}, "/b.mkv": {"errors": []}})
+    audit.save_json_atomic(path, {
+        "/a.mkv": entry([1, 1], "tail", "moov atom not found"),
+        "/b.mkv": entry([1, 1], "full"),
+        "/changed.mkv": entry([0, 0], "full", "stale error"),
+        "/removed.mkv": entry([1, 1], "full", "gone from the library"),
+    })  # fmt: skip
     cache = audit.load_decode_cache(path)
-    assert audit.decode_findings(["/a.mkv", "/b.mkv", "/new.mkv"], cache) == (
-        "2 of 3 files decoded at least once",
-        ["/a.mkv -- moov atom not found"],
+    paths = ["/a.mkv", "/b.mkv", "/changed.mkv", "/new.mkv"]
+    assert audit.decode_findings(paths, cache, lambda _path: [1, 1]) == (
+        "2 of 4 files checked, 1 fully decoded",
+        ["/a.mkv -- tail: moov atom not found"],
     )
     assert [p.name for p in tmp_path.iterdir()] == ["decode.json"]
+
+
+def test_decode_errors_keeps_podman_failures_out_of_the_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(returncode: int, stderr: str = "") -> None:
+        result = subprocess.CompletedProcess([], returncode, "", stderr)
+        monkeypatch.setattr(audit.subprocess, "run", lambda *_args, **_kwargs: result)
+
+    run(0)
+    assert audit.decode_errors("/media/a.mkv", "tail") == []
+    run(1, "[h264] error while decoding MB 3 4\n")
+    assert audit.decode_errors("/media/a.mkv", "tail") == ["[h264] error while decoding MB 3 4"]
+    run(125, "Error: no container with name or ID jellyfin\n")
+    with pytest.raises(audit.DecodeUnavailable, match="podman exec exited 125"):
+        audit.decode_errors("/media/a.mkv", "tail")
+
+
+def test_decode_errors_reports_a_hung_decode(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hang(*_args: Any, **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired("ffmpeg", kwargs["timeout"])
+
+    monkeypatch.setattr(audit.subprocess, "run", hang)
+    assert audit.decode_errors("/media/a.mkv", "tail") == ["tail decode still running after 300 s"]
+
+
+def test_run_decode_check_caches_nothing_when_podman_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(_path: str, _mode: str) -> list[str]:
+        raise audit.DecodeUnavailable("podman exec exited 125")
+
+    monkeypatch.setattr(audit, "file_signature", lambda _path: [1, 1])
+    monkeypatch.setattr(audit, "decode_errors", unavailable)
+    cache = tmp_path / "decode.json"
+    with pytest.raises(audit.DecodeUnavailable):
+        audit.run_decode_check(["/a.mkv"], str(cache), float("inf"), "2026-12-16", "tail")
+    assert not cache.exists()
 
 
 def test_session_findings_report_transcode_reasons() -> None:

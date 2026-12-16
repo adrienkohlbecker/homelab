@@ -15,7 +15,8 @@ It reads:
 - the Jellyfin journal for HLS transcode jobs and playback clients.
 
 It never changes the library. The optional decode check (--decode-minutes)
-decodes files through Jellyfin's ffmpeg and keeps its results in
+decodes the end of each file (or all of it, --decode-full) through
+Jellyfin's ffmpeg and keeps its results in
 /var/lib/media_audit, so each run resumes where the last stopped and the
 report always lists the known decode errors. media_fix applies the fixes.
 
@@ -839,26 +840,58 @@ def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[tuple[str, st
 # --- Decode check -----------------------------------------------------------
 
 
+# "tail" decodes the last 30 seconds, where a truncated download or a broken
+# remux shows (minutes for the whole library); "full" decodes everything
+# (days). A full result also answers for the tail.
+DECODE_MODES = {"tail": ["-sseof", "-30"], "full": []}
+# Per file: a tail decode is seconds of work, so a minutes-long one hangs; a
+# full decode of a long 4K film, niced, can take hours.
+DECODE_TIMEOUT_S = {"tail": 300, "full": 6 * 3600}
+# podman exec's own failures (container stopped, command missing), which say
+# nothing about the file.
+PODMAN_EXIT_CODES = {125, 126, 127}
+
+
+class DecodeUnavailable(RuntimeError):
+    """The decode could not run at all, so it says nothing about the file and is not cached."""
+
+
+Signature = Callable[[str], list[int]]
+
+
 def file_signature(path: str) -> list[int]:
     """Size and mtime: a changed file is decoded again."""
     stat = os.stat(host_path(path))
     return [stat.st_size, int(stat.st_mtime)]
 
 
-def decode_queue(paths: Iterable[str], cache: dict[str, Any], signature: Callable[[str], list[int]]) -> list[str]:
-    """Files without a current decode result, never-checked ones first."""
-    stale = [path for path in paths if (cache.get(path) or {}).get("signature") != signature(path)]
+def current_result(entry: dict[str, Any] | None, signature: list[int], mode: str) -> bool:
+    """True when a cache entry answers `mode` for the file as it is now."""
+    return bool(entry) and entry["signature"] == signature and (mode == "tail" or entry["mode"] == "full")
+
+
+def decode_queue(paths: Iterable[str], cache: dict[str, Any], signature: Signature, mode: str) -> list[str]:
+    """Files without a current result for mode, never-checked ones first."""
+    stale = [path for path in paths if not current_result(cache.get(path), signature(path), mode)]
     return sorted(stale, key=lambda path: (path in cache, path))
 
 
-def decode_errors(path: str) -> list[str]:
-    """First error lines from decoding the video and audio streams through Jellyfin's ffmpeg."""
-    result = subprocess.run(
-        [*FFMPEG, "-nostdin", "-v", "error", "-i", path, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def decode_errors(path: str, mode: str) -> list[str]:
+    """First error lines from decoding the video and audio streams through Jellyfin's ffmpeg.
+
+    Raises DecodeUnavailable when podman could not run ffmpeg. A timeout is
+    reported as the file's error: a decode that hangs is a finding to look at.
+    """
+    command = [
+        *FFMPEG, "-nostdin", "-v", "error", *DECODE_MODES[mode], "-i", path,
+        "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-",
+    ]  # fmt: skip
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=DECODE_TIMEOUT_S[mode])
+    except subprocess.TimeoutExpired:
+        return [f"{mode} decode still running after {DECODE_TIMEOUT_S[mode]} s"]
+    if result.returncode in PODMAN_EXIT_CODES:
+        raise DecodeUnavailable(f"podman exec exited {result.returncode}: {result.stderr.strip()[:200]}")
     errors = [line.strip() for line in result.stderr.splitlines() if line.strip()][:5]
     if result.returncode and not errors:
         errors = [f"ffmpeg exited {result.returncode}"]
@@ -881,24 +914,43 @@ def load_decode_cache(path: str) -> dict[str, Any]:
         return {}
 
 
-def run_decode_check(paths: list[str], cache_path: str, deadline: float, today: str) -> int:
-    """Decode queued files until the deadline (time.monotonic), saving after each; returns how many ran."""
+def run_decode_check(paths: list[str], cache_path: str, deadline: float, today: str, mode: str) -> int:
+    """Decode queued files until the deadline (time.monotonic), saving after each; returns how many ran.
+
+    DecodeUnavailable propagates: every later file would fail the same way.
+    """
     cache = load_decode_cache(cache_path)
     checked = 0
-    for path in decode_queue(paths, cache, file_signature):
+    for path in decode_queue(paths, cache, file_signature, mode):
         if time.monotonic() >= deadline:
             break
-        cache[path] = {"signature": file_signature(path), "errors": decode_errors(path), "checked": today}
+        signature = file_signature(path)
+        cache[path] = {"signature": signature, "mode": mode, "errors": decode_errors(path, mode), "checked": today}
         save_json_atomic(cache_path, cache)
         checked += 1
     return checked
 
 
-def decode_findings(paths: list[str], cache: dict[str, Any]) -> tuple[str, list[str]]:
-    """(coverage summary, files with decode errors) for the current files."""
-    current = [path for path in paths if path in cache]
-    failed = [f"{path} -- {'; '.join(cache[path]['errors'])}" for path in current if cache[path]["errors"]]
-    return f"{len(current)} of {len(paths)} files decoded at least once", failed
+def current_decode_errors(paths: list[str], cache: dict[str, Any], signature: Signature) -> dict[str, str]:
+    """Library files whose current decode result has errors, mapped to '<mode>: <errors>'.
+
+    Results for files gone from the library, or changed since, are ignored.
+    """
+    failed = {}
+    for path in paths:
+        entry = cache.get(path)
+        if current_result(entry, signature(path), "tail") and entry and entry["errors"]:
+            failed[path] = f"{entry['mode']}: {'; '.join(entry['errors'])}"
+    return failed
+
+
+def decode_findings(paths: list[str], cache: dict[str, Any], signature: Signature) -> tuple[str, list[str]]:
+    """(coverage summary, files with decode errors) for the current library files."""
+    modes = collections.Counter(
+        cache[path]["mode"] for path in paths if current_result(cache.get(path), signature(path), "tail")
+    )
+    coverage = f"{modes['tail'] + modes['full']} of {len(paths)} files checked, {modes['full']} fully decoded"
+    return coverage, [f"{path} -- {errors}" for path, errors in current_decode_errors(paths, cache, signature).items()]
 
 
 # --- Frame rate measurement -------------------------------------------------
@@ -1047,8 +1099,9 @@ def existing_paths(conn: sqlite3.Connection) -> list[str]:
 def decode(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
     deadline = time.monotonic() + args.decode_minutes * 60
     today = datetime.date.today().isoformat()
-    checked = run_decode_check(existing_paths(conn), DECODE_CACHE, deadline, today)
-    print(f"Decode check: {checked} files decoded in this run")
+    mode = "full" if args.decode_full else "tail"
+    checked = run_decode_check(existing_paths(conn), DECODE_CACHE, deadline, today, mode)
+    print(f"Decode check: {checked} files given a {mode} decode in this run")
 
 
 def audit(args: argparse.Namespace) -> None:
@@ -1133,7 +1186,7 @@ def audit(args: argparse.Namespace) -> None:
         [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(config["bazarr"], BAZARR_LANGUAGES)],
         args.limit,
     )
-    coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE))
+    coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE), file_signature)
     print_section("decode_errors", f"Files ffmpeg could not decode cleanly ({coverage})", failed, args.limit)
     print_section(
         "active_transcodes",
@@ -1175,7 +1228,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--decode-minutes",
         type=int,
         default=0,
-        help="first decode files with no current result, for up to this many minutes (resumes across runs)",
+        help="first decode the last 30 s of files with no current result, for up to this many minutes"
+        " (resumes across runs)",
+    )
+    parser.add_argument(
+        "--decode-full", action="store_true", help="decode whole files instead of their end (hours per file)"
     )
     parser.add_argument("--decode-only", action="store_true", help="run only the decode check, without the report")
     return parser.parse_args(argv)
