@@ -82,19 +82,14 @@
   tags:
     - media_tools
 
-- name: Schedule the incremental media decode check
+# Checks run only by hand (media_audit --decode-only --decode-minutes N advances
+# the decode cache), so no timer schedules them.
+- name: Remove the scheduled media decode check
   import_role:
     name: systemd_timer
-    tasks_from: install
+    tasks_from: remove
   vars:
     systemd_timer_args:
       name: media_decode_check
-      description: Decode not-yet-checked media files for media_audit
-      # 03:30, after the 02:00 snapshot jobs. ffmpeg runs niced inside the
-      # Jellyfin container (see FFMPEG in media_audit), and the two-hour budget
-      # can overrun by one file, hence the longer timeout.
-      on_calendar: "*-*-* 03:30:00"
-      exec_start: /usr/local/sbin/media_audit --decode-only --decode-minutes 120
-      timeout_start_sec: 4h
   tags:
     - media_tools
