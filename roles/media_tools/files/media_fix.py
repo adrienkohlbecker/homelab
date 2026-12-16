@@ -45,7 +45,9 @@ before it replaces the source.
              series or movie gets Bazarr's French-only profile first (so Bazarr
              does not fetch English again), English sidecars move under
              /var/lib/media_audit/subtitle_backups, and embedded English
-             tracks are remuxed out (verified like remux)
+             tracks are saved there too, then remuxed out (verified like
+             remux). Only items whose original language is French and
+             whose file still has French audio are touched.
   users      set every Jellyfin user to original-language audio and English
              subtitles always on
   metadata   refresh movies and series Jellyfin has no original language for
@@ -53,6 +55,7 @@ before it replaces the source.
 
 import argparse
 import codecs
+import collections
 import json
 import os
 import shutil
@@ -418,14 +421,19 @@ def remux_one(
     apply: bool,
     allow_warnings: bool = False,
     drop_subtitles: list[int] | None = None,
+    inspected: FileIdentity | None = None,
 ) -> None:
     """Remux path into Matroska, replacing it only once every stream (but drop_subtitles, mkvmerge track ids) survived.
 
     mkvmerge warnings (exit 1) fail the remux unless allow_warnings: they
-    often mean dropped or mangled data.
+    often mean dropped or mangled data. inspected is the identity the file
+    had when the caller chose drop_subtitles: a file replaced since then may
+    number its tracks differently.
     """
     source = Path(audit.host_path(container_path(path)))
     identity = regular_file(source)
+    if inspected and identity != inspected:
+        raise RuntimeError(f"{source} changed since it was inspected; left alone")
     target = source.with_suffix(".mkv")
     if target != source and target.exists():
         raise RuntimeError(f"{target} already exists")
@@ -1026,22 +1034,89 @@ def archive_sidecar(path: Path, backup_root: Path, apply: bool) -> str:
     return f"moved {path.name} to {backup}"
 
 
-def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> None:
+class Skip(Exception):
+    """An item drop_english_subs leaves alone, and why."""
+
+
+# Where mkvextract writes each subtitle codec's track (a VobSub's .idx lands beside the .sub).
+SUBTITLE_EXTENSIONS = {
+    "S_TEXT/UTF8": "srt", "S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_TEXT/WEBVTT": "vtt",
+    "S_HDMV/PGS": "sup", "S_VOBSUB": "sub",
+}  # fmt: skip
+
+
+def french_main_audio(info: dict[str, Any]) -> bool:
+    """True when `mkvmerge -J` output has a French audio track that is not commentary or description."""
+    return any(
+        t["type"] == "audio"
+        and track_language(t) == "fre"
+        and not any(m in (t["properties"].get("track_name") or "").lower() for m in SECONDARY_AUDIO)
+        for t in info["tracks"]
+    )
+
+
+def track_backups(source: Path, info: dict[str, Any], ids: list[int]) -> list[tuple[int, Path]]:
+    """Where under SUBTITLE_BACKUPS each subtitle track ids of source goes before it is remuxed out.
+
+    The media dataset has no snapshots, so this copy is the only way back:
+    a codec mkvextract cannot write as a file raises RuntimeError.
+    """
+    rel = source.relative_to(audit.HOST_MEDIA)
+    targets = []
+    for track in (t for t in info["tracks"] if t["id"] in ids):
+        codec = track["properties"].get("codec_id", "")
+        if codec not in SUBTITLE_EXTENSIONS:
+            raise RuntimeError(f"subtitle track {track['id']}: no backup format for {codec or 'its codec'}")
+        name = f"{source.stem}.track{track['id']}.{track_language(track)}.{SUBTITLE_EXTENSIONS[codec]}"
+        targets.append((track["id"], SUBTITLE_BACKUPS / rel.parent / name))
+    return targets
+
+
+def backup_tracks(source: Path, targets: list[tuple[int, Path]], identity: FileIdentity) -> list[Path]:
+    """Extract tracks to their track_backups paths (versioned when taken); returns the files written."""
+    targets = [(n, versioned_backup(path)) for n, path in targets]
+    targets[0][1].parent.mkdir(parents=True, exist_ok=True)
+    mkv("mkvextract", str(source), "tracks", *(f"{n}:{path}" for n, path in targets), allow_warnings=False)
+    check_unchanged(source, identity)
+    return [path for _n, path in targets]
+
+
+def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> str:
+    """Remove an item's English subtitles: "changed", "partial" (some left, noted), or "unchanged".
+
+    Raises Skip for an item the live file or its metadata does not show to be
+    French: the decision comes from Jellyfin's database, which can be stale,
+    and an original language Jellyfin lacks lets the default flag pick the audio.
+    """
+    if item.original_language != "fre":
+        raise Skip(f"original language {item.original_language or 'unknown'}, not French")
+    source = Path(audit.host_path(item.path))
+    identity = regular_file(source)
+    info = json.loads(mkv("mkvmerge", "-J", str(source)))
+    if not french_main_audio(info):
+        raise Skip("the file has no French audio track now (media_fix rescan, then rerun)")
     english = audit.english_subtitles(item)
+    notes, ids, backups = [], [], []
+    # Everything that can refuse the embedded removal runs before a sidecar moves.
+    if any(not s.external for s in english):
+        if info["container"]["type"] != "Matroska":
+            notes.append(f"embedded English left: {info['container']['type']}, not Matroska (media_fix remux first)")
+        else:
+            ids = english_track_ids(info)
+            backups = track_backups(source, info, ids)
     for stream in english:
         if stream.external:
             print("    " + archive_sidecar(Path(audit.host_path(stream.path)), SUBTITLE_BACKUPS, args.apply))
-    if not any(not s.external for s in english):
-        return
-    host = audit.host_path(item.path)
-    info = json.loads(mkv("mkvmerge", "-J", host))
-    if info["container"]["type"] != "Matroska":
-        print(f"    embedded English left: {info['container']['type']}, not Matroska (media_fix remux first)")
-        return
-    ids = english_track_ids(info)
+    for note in notes:
+        print(f"    {note}")
     if ids:
+        if args.apply:
+            saved = backup_tracks(source, backups, identity)
+            print(f"    tracks {','.join(map(str, ids))} saved as {', '.join(p.name for p in saved)}")
         print("    ", end="")
-        remux_one(item.path, None, None, args.allow_packet_delta, args.apply, args.allow_warnings, ids)
+        remux_one(item.path, None, None, args.allow_packet_delta, args.apply, args.allow_warnings, ids, identity)
+    changed = bool(ids) or any(s.external for s in english)
+    return ("partial" if notes else "changed") if changed else "unchanged"
 
 
 def cmd_drop_english_subs(args: argparse.Namespace) -> None:
@@ -1063,7 +1138,7 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
         print(f"{title.title}: Bazarr profile {title.profile_id} -> {profile} ({args.bazarr_profile})")
     if change and args.apply:
         assign_bazarr_profile(base, change, profile)
-    failed = skipped = 0
+    outcomes: collections.Counter[str] = collections.Counter()
     targets = [item for item in items if audit.plays_french(item) and audit.english_subtitles(item)]
     for item in targets:
         print(item.path, flush=True)
@@ -1071,19 +1146,23 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
         if keeper:
             # Bazarr would download English again for a title whose profile keeps it.
             print(f"    skipped: Bazarr profile of {keeper.title} still wants English")
-            skipped += 1
+            outcomes["skipped"] += 1
             continue
         try:
-            drop_english(item, args)
+            outcomes[drop_english(item, args)] += 1
+        except Skip as reason:
+            print(f"    skipped: {reason}")
+            outcomes["skipped"] += 1
         except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
-            failed += 1
             print(f"    failed: {error}")
-    done = len(targets) - skipped - failed
+            outcomes["failed"] += 1
     verb = "changed" if args.apply else "to change (rerun with --apply)"
-    print(f"{done} items {verb}, {skipped} skipped, {failed} failed")
+    partial = f", {outcomes['partial']} only in part" if outcomes["partial"] else ""
+    print(f"{outcomes['changed']} items {verb}{partial}, {outcomes['skipped'] + outcomes['unchanged']} skipped,"
+          f" {outcomes['failed']} failed")  # fmt: skip
     if args.apply and targets:
         print("then: media_fix rescan")
-    if failed:
+    if outcomes["failed"]:
         sys.exit(1)
 
 

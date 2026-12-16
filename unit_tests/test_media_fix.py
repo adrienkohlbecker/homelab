@@ -718,7 +718,22 @@ def french_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         return {"data": []}
 
     def remux(path: str, *args: Any) -> None:
-        state["events"].append(("remux", path, args[-3], args[-1]))  # apply, dropped tracks
+        # apply, dropped tracks, and whether the file's identity was passed on
+        state["events"].append(("remux", path, args[3], args[5], args[6] == fix.file_identity(episode)))
+
+    state["tracks"] = [
+        {"id": 1, "type": "audio", "properties": {"language": "fre"}},
+        {"id": 2, "type": "subtitles", "properties": {"language": "fre", "codec_id": "S_TEXT/UTF8"}},
+        {"id": 3, "type": "subtitles", "properties": {"language": "eng", "codec_id": "S_HDMV/PGS"}},
+    ]
+
+    def mkv(*args: str, allow_warnings: bool = True) -> str:
+        if args[0] == "mkvextract":
+            state["events"].append(("extract", args[3:]))
+            for spec in args[3:]:
+                Path(spec.split(":", 1)[1]).write_bytes(b"pgs")
+            return ""
+        return json.dumps({"container": {"type": "Matroska"}, "tracks": state["tracks"]})
 
     monkeypatch.setattr(audit, "HOST_MEDIA", str(media) + "/")
     monkeypatch.setattr(audit, "connect", lambda _db: None)
@@ -727,12 +742,7 @@ def french_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "b"})
     monkeypatch.setattr(audit, "bazarr_request", bazarr)
     monkeypatch.setattr(fix, "SUBTITLE_BACKUPS", backups)
-    monkeypatch.setattr(
-        fix, "mkv", lambda *args: json.dumps({"container": {"type": "Matroska"}, "tracks": [
-            {"id": 2, "type": "subtitles", "properties": {"language": "fre"}},
-            {"id": 3, "type": "subtitles", "properties": {"language": "eng"}},
-        ]})
-    )  # fmt: skip
+    monkeypatch.setattr(fix, "mkv", mkv)
     monkeypatch.setattr(fix, "remux_one", remux)
     return state
 
@@ -746,17 +756,56 @@ def drop_args(apply: bool) -> argparse.Namespace:
 def test_cmd_drop_english_subs_changes_nothing_without_apply(french_library: dict[str, Any]) -> None:
     fix.cmd_drop_english_subs(drop_args(apply=False))
     assert french_library["sidecar"].exists()
-    assert french_library["events"] == [("remux", "/media/TV/Bref/e1.mkv", False, [3])]
+    assert french_library["events"] == [("remux", "/media/TV/Bref/e1.mkv", False, [3], True)]
 
 
-def test_cmd_drop_english_subs_sets_bazarr_first_and_keeps_sidecars(french_library: dict[str, Any]) -> None:
+def test_cmd_drop_english_subs_sets_bazarr_first_and_keeps_what_it_removes(
+    french_library: dict[str, Any],
+) -> None:
     fix.cmd_drop_english_subs(drop_args(apply=True))
+    backups: Path = french_library["backups"]
     assert french_library["events"] == [
         ("bazarr", {"seriesid": [9], "profileid": ["2"]}),
-        ("remux", "/media/TV/Bref/e1.mkv", True, [3]),
+        ("extract", (f"3:{backups}/TV/Bref/e1.track3.eng.sup",)),
+        ("remux", "/media/TV/Bref/e1.mkv", True, [3], True),
     ]
     assert not french_library["sidecar"].exists()
-    assert (french_library["backups"] / "TV/Bref/e1.en.srt").read_text() == "1\n"
+    assert (backups / "TV/Bref/e1.en.srt").read_text() == "1\n"
+
+
+@pytest.mark.parametrize(
+    ("original", "audio", "reason"),
+    [
+        # An unknown original language lets the default flag decide the audio:
+        # Jellyfin's database is not enough to delete on.
+        (None, "fre", "original language unknown, not French"),
+        ("cn", "fre", "original language cn, not French"),
+        # The file was replaced since Jellyfin read it.
+        ("fre", "eng", "the file has no French audio track now"),
+    ],
+)
+def test_cmd_drop_english_subs_needs_a_french_original_and_french_audio_on_disk(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str], original: str | None, audio: str, reason: str
+) -> None:
+    french_library["items"][0] = french_library["items"][0]._replace(original_language=original)
+    french_library["tracks"][0]["properties"]["language"] = audio
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    assert [e for e in french_library["events"] if e[0] != "bazarr"] == []
+    assert french_library["sidecar"].exists()
+    out = capsys.readouterr().out
+    assert f"skipped: {reason}" in out
+    assert "0 items changed, 1 skipped, 0 failed" in out
+
+
+def test_cmd_drop_english_subs_reports_what_it_could_not_remove(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    french_library["tracks"][2]["properties"]["codec_id"] = "S_KATE"
+    with pytest.raises(SystemExit):
+        fix.cmd_drop_english_subs(drop_args(apply=True))
+    assert "failed: subtitle track 3: no backup format for S_KATE" in capsys.readouterr().out
+    assert not [e for e in french_library["events"] if e[0] == "remux"]
+    assert french_library["sidecar"].exists()  # refused before anything moved
 
 
 def test_cmd_drop_english_subs_needs_the_bazarr_profile(french_library: dict[str, Any]) -> None:
