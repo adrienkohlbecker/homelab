@@ -368,12 +368,13 @@ def remux_one(
         if rate:
             ns = default_duration_ns(rate)
             mkv("mkvpropedit", "--quiet", str(tmp), "--edit", "track:v1", "--set", f"default-duration={ns}")
+        # Before the probe: mkstemp leaves the file root-only, which Jellyfin's ffprobe cannot read.
+        copy_ownership(source, tmp)
         new = probe_file(container_path(str(tmp)))
         problem = remux_problem(probe_file(container_path(str(source))), new, packet_delta, len(drop_subtitles or []))
         if problem:
             raise RuntimeError(f"{source.name}: {problem}; source kept")
         check_unchanged(source, identity)
-        copy_ownership(source, tmp)
         if target == source:
             os.replace(tmp, target)
         else:
@@ -993,7 +994,7 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
             continue
         try:
             drop_english(item, args)
-        except (RuntimeError, OSError) as error:
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
             failed += 1
             print(f"    failed: {error}")
     done = len(targets) - skipped - failed

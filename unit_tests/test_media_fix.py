@@ -133,7 +133,15 @@ def fake_remux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
     monkeypatch.setattr(fix, "mkv", lambda *args: json.dumps({"tracks": [{"id": 0, "properties": {}}]}))
     monkeypatch.setattr(fix, "mkvmerge_strict", mkvmerge)
-    monkeypatch.setattr(fix, "probe_file", lambda path: state["old"] if path.endswith(".mp4") else state["new"])
+
+    def probe_file(path: str) -> Any:
+        if path.endswith(".mp4"):
+            return state["old"]
+        # Jellyfin's ffprobe reads the remux as the media files' owner, so it must not stay root-only.
+        assert Path(audit.host_path(path)).stat().st_mode == source.stat().st_mode
+        return state["new"]
+
+    monkeypatch.setattr(fix, "probe_file", probe_file)
     return state
 
 
