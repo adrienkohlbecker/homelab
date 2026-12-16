@@ -253,7 +253,7 @@
                 . {{ acme_home }}/cloudflare.env
                 set +a
                 {{ acme_home }}/acme.sh --issue --home {{ acme_home }} --server letsencrypt \
-                  --keylength ec-256 --dns dns_cf --dnssleep 30 -d {{ acme_domain }} -d "*.{{ acme_domain }}"
+                  --keylength ec-384 --dns dns_cf --dnssleep 30 -d {{ acme_domain }} -d "*.{{ acme_domain }}"
               args:
                 executable: /bin/bash
                 creates: "{{ acme_home }}/{{ acme_domain }}_ecc/fullchain.cer"

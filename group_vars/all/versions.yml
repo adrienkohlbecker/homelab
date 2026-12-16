@@ -207,9 +207,9 @@ rrsync_artifact:
 
 # acme.sh: issues and deploys bunk's DSM certificate.
 acme_sh_artifact:
-  version: "3.1.6"  # 2026-09-20
-  url: "https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.6.tar.gz"
-  sha256: "0d3f9000ac44a6331314742a88c475f79134e24fc991997883652adc59efc486"
+  version: "3.1.8"  # 2026-12-10
+  url: "https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz"
+  sha256: "86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7"
 
 # zfs-autobackup: pip-installed; version consumed by the install + _verify.
 zfs_autobackup_version: "3.3"  # 2024-12-17
