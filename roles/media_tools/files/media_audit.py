@@ -1013,6 +1013,16 @@ class ArrLibrary:
             key=lambda entry: -len(entry[0]),
         )
         self.files = set(self.movie_language) | set(episode_files)
+        # path -> (title, Radarr's runtime, the file's runtime), in seconds
+        self.movie_runtimes = {
+            m["movieFile"]["path"]: (
+                m["title"],
+                (m.get("runtime") or 0) * 60,
+                clock_seconds(m["movieFile"].get("mediaInfo", {}).get("runTime")),
+            )
+            for m in movies
+            if m.get("movieFile")
+        }
 
     @classmethod
     def fetch(cls, urls: dict[str, str]) -> ArrLibrary:
@@ -1151,6 +1161,20 @@ def runtime_findings(files: Iterable[EpisodeFile]) -> list[str]:
             lines.append(f"{file.label}: runs {file.runtime / 60:.0f} min, its episodes {expected / 60:.0f} min"
                          f" ({ratio:.1f}x; {hint})")  # fmt: skip
     return lines
+
+
+# File runtime over Radarr's: measured on lab in 2026-12, correct files run
+# 0.94x to 1.43x (extended cuts), so only a much shorter file is flagged.
+MOVIE_RUNTIME_LOW = 0.8
+
+
+def movie_runtime_findings(runtimes: dict[str, tuple[str, float, float]]) -> list[str]:
+    """Movie files far shorter than Radarr's runtime: a sample, a part of a split release, or the wrong video."""
+    return sorted(
+        f"{title}: runs {actual / 60:.0f} min, Radarr says {expected / 60:.0f} min ({actual / expected:.2f}x)"
+        for title, expected, actual in runtimes.values()
+        if expected and actual and actual / expected < MOVIE_RUNTIME_LOW
+    )
 
 
 def title_words(text: str) -> set[str]:
@@ -1991,6 +2015,9 @@ CHECKS: list[Check] = [
     Check("episode_count", "Release name numbers more or fewer episodes than Sonarr files it as"
                            " (a double filed as single, or the reverse)",
           lambda ctx: episode_count_findings(ctx.sonarr[0])),
+    Check("movie_runtime", "Movie file far shorter than Radarr's runtime (a sample, part of a split release,"
+                           " or the wrong video)",
+          lambda ctx: movie_runtime_findings(ctx.arr.movie_runtimes)),
     Check("episode_runtime", "Episode file far longer or shorter than the episodes Sonarr files it as",
           lambda ctx: runtime_findings(ctx.sonarr[0])),
     Check("episode_title", "Release name titles another episode, or none, of the series",

@@ -268,7 +268,7 @@ def test_original_language_skips_commentary_untagged_and_multilingual() -> None:
 
 def test_tracking_compares_jellyfin_with_sonarr_and_radarr() -> None:
     arr = audit.ArrLibrary(
-        movies=[{"movieFile": {"path": "/media/Movies/A/a.mkv"}, "originalLanguage": {"name": "French"}}],
+        movies=[{"title": "A", "movieFile": {"path": "/media/Movies/A/a.mkv"}, "originalLanguage": {"name": "French"}}],
         series=[{"path": "/media/TV/Show", "originalLanguage": {"name": "Korean"}}],
         episode_files=["/media/TV/Show/S01/e1.mkv", "/media/TV/Show/S01/e2.mkv"],
     )
@@ -278,6 +278,25 @@ def test_tracking_compares_jellyfin_with_sonarr_and_radarr() -> None:
         {"/media/Movies/A/a.mkv": "A", "/media/TV/Show/S01/e1.mkv": "Show", "/media/TV/Show/x.mkv": "Show"}, arr
     )
     assert result == {"untracked": ["Show: 1"], "unscanned": ["/media/TV/Show/S01: 1"]}
+
+
+def test_movie_runtime_flags_only_much_shorter_files() -> None:
+    def movie(title: str, runtime: int | None, file_runtime: str | None) -> dict[str, Any]:
+        info = {"runTime": file_runtime} if file_runtime else {}
+        return {
+            "title": title,
+            "runtime": runtime,
+            "movieFile": {"path": f"/media/Movies/{title}.mkv", "mediaInfo": info},
+        }
+
+    arr = audit.ArrLibrary(
+        movies=[
+            movie("Sample", 120, "0:01:02"), movie("Theatrical", 120, "1:53:00"), movie("Extended", 120, "2:51:00"),
+            movie("No runtime", None, "0:10:00"), movie("Unprobed", 120, None), {"title": "Missing", "runtime": 90},
+        ],
+        series=[], episode_files=[],
+    )  # fmt: skip
+    assert audit.movie_runtime_findings(arr.movie_runtimes) == ["Sample: runs 1 min, Radarr says 120 min (0.01x)"]
 
 
 @pytest.mark.parametrize(
