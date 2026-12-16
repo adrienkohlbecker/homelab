@@ -112,7 +112,6 @@ ODD_FPS = """v.RealFrameRate is not null and not exists (
   select 1 from (select 23.976 r union all select 24 union all select 25 union all select 29.97
                  union all select 30 union all select 50 union all select 59.94 union all select 60)
   where abs(v.RealFrameRate - r) < 0.01)"""
-IMAGE_SUBS = "('pgssub', 'hdmv_pgs_subtitle', 'dvdsub', 'dvd_subtitle', 'dvbsub', 'vobsub')"
 # Dolby Vision validity mirrors Jellyfin 12's MediaStream.GetVideoColorRange:
 # P8 accepts compat id 1, 2 or 4 and P10 also 0; a compat id that names an
 # HDR base layer (P8/P10 compat 1 or 4, and P7) also needs base-layer colour
