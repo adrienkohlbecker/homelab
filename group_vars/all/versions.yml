@@ -42,7 +42,7 @@ homepage_image:      ghcr.io/gethomepage/homepage:v1.13  # 2026-05-08 (v1.13.0)
 # back up /mnt/services/influxdb before applying a bump that crosses it.
 influxdb_image:      docker.io/influxdb:2.10.3  # 2026-12-08
 jellyfin_image:      docker.io/jellyfin/jellyfin:12.4  # 2026-10-26
-kuma_image:          docker.io/louislam/uptime-kuma:2.3.2  # 2025-05-03
+kuma_image:          docker.io/louislam/uptime-kuma:2.5.13  # 2026-12-01
 lidarr_image:        docker.io/linuxserver/lidarr:3.1.6  # 2026-10-26
 mosquitto_image:     docker.io/eclipse-mosquitto:2.0.21  # 2025-03-06
 nexus_image:         docker.io/sonatype/nexus3:3.91.1  # 2026-04-18
