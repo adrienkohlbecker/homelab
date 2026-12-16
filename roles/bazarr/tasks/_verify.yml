@@ -15,6 +15,29 @@
   register: _bazarr_http
   failed_when: (_bazarr_http.json.data | default({})) | length == 0
 
+- name: _verify | Bazarr answers its vhost name
+  uri:
+    url: http://localhost:{{ service_ports.bazarr }}/api/system/status
+    headers:
+      Host: bazarr.{{ inventory_hostname }}.{{ domain }}
+    status_code: 401
+
+# A DNS-rebinding page reaches Bazarr under a name it controls.
+- name: _verify | Bazarr refuses a foreign host name
+  uri:
+    url: http://localhost:{{ service_ports.bazarr }}/api/system/status
+    headers:
+      Host: rebind.invalid
+    status_code: 400
+
+# Bazarr logs these at startup when a list is empty, including after its
+# validators reset an entry they could not parse.
+- name: _verify | Bazarr loaded allowed_hosts and trusted_proxy
+  command: journalctl --unit bazarr.service --boot 0 --output cat --grep "trusted_proxy is empty|Host name checking is disabled"
+  register: _bazarr_empty_lists
+  changed_when: false
+  failed_when: _bazarr_empty_lists.rc != 1
+
 - name: _verify | Wait for normalized bazarr record in lnav store
   import_role:
     name: fluentbit

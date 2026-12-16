@@ -63,7 +63,11 @@ general:
   adaptive_searching: true
   adaptive_searching_delay: 3w
   adaptive_searching_delta: 1w
-  allowed_hosts: []
+{# The two nginx vhost names, plus localhost for the health check and the loopback probes. #}
+  allowed_hosts:
+  - bazarr.{{ inventory_hostname }}.{{ domain }}
+  - bazarr.{{ domain }}
+  - localhost
   anti_captcha_provider: anti-captcha
   auto_update: false
   base_url: ''
@@ -125,7 +129,9 @@ general:
   subfolder_custom: ''
   subzero_mods: remove_HI,remove_tags
   theme: auto
-  trusted_proxy: []
+{# nginx reaches the published port through the podman bridge gateway; see roles/homeassistant/templates/http.j2. #}
+  trusted_proxy:
+  - {{ podman_bridge_pool }}
   upgrade_frequency: 12
   upgrade_manual: true
   upgrade_subs: true
