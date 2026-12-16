@@ -98,8 +98,9 @@ general:
   language_equals: []
   minimum_score: 90
   minimum_score_movie: 70
-  movie_default_enabled: false
-  movie_default_profile: ''
+{# Profile 1 ("English French") lives in bazarr.db and is edited in the UI. #}
+  movie_default_enabled: true
+  movie_default_profile: 1
   movie_tag_enabled: false
   multithreading: true
   notify_if_nothing_is_missing_for_signalr_event: false
@@ -112,8 +113,8 @@ general:
   postprocessing_threshold: 90
   postprocessing_threshold_movie: 70
   remove_profile_tags: []
-  serie_default_enabled: false
-  serie_default_profile: ''
+  serie_default_enabled: true
+  serie_default_profile: 1
   serie_tag_enabled: false
   show_live_badge: true
   single_language: false
