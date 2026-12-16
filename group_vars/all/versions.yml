@@ -29,7 +29,7 @@ bunk_unifi_mongodb_image: docker.io/devferris/mongodb-no-avx:8.0.17-nehalem@sha2
 headscale_image:     docker.io/headscale/headscale:0.29.8  # 2026-11-26
 
 homeassistant_image: ghcr.io/home-assistant/home-assistant:2026.12.2  # 2026-12-10
-homepage_image:      ghcr.io/gethomepage/homepage:v1.13  # 2026-05-08 (v1.13.0)
+homepage_image:      ghcr.io/gethomepage/homepage:v2.10.0  # 2026-12-11
 # Stays on the InfluxDB 2.x line. 3.x is a ground-up Rust rewrite (TSM ->
 # columnar Arrow/Parquet/DataFusion) on a separate track, NOT a version bump:
 # it drops Flux entirely (only SQL/InfluxQL), has no in-place upgrade (TSM data

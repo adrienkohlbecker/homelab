@@ -9,6 +9,15 @@
   until: _homepage_http.status == 200
   become: true
 
+# The healthcheck route says nothing about the dashboard itself, which must
+# pass HOMEPAGE_ALLOWED_HOSTS and render without v2's opt-in auth.
+- name: _verify | Homepage dashboard page renders through nginx
+  uri:
+    url: https://homepage.{{ inventory_hostname }}.{{ domain }}/
+    validate_certs: false
+    status_code: 200
+  become: true
+
 - name: _verify | Exercise alternate service storage layouts
   include_tasks: "{{ ansible_config_file | dirname }}/test/playbooks/tasks/_verify_service_storage.yml"
   vars:
@@ -67,7 +76,7 @@
       - /bin/sh
       - -c
       - |
-        printf "[2026-07-11T21:00:00.000Z] \033[31merror\033[39m: <homepage.verify> Error: {{ _homepage_lnav_marker }}\n    at verify (/app/verify.js:7:1)\n    at async handler (/app/api.js:9:2)\n" > /proc/1/fd/2
+        printf "[2026-07-11T21:00:00.000Z] \033[31merror\033[39m: <homepage.verify> Error: {{ _homepage_lnav_marker }}\n    at verify (/app/verify.js:7:1)\n    at async handler (/app/api.js:9:2)\ncaused by: TypeError: fetch failed\n    at fetch (/app/fetch.js:3:4)\n" > /proc/1/fd/2
   changed_when: false
   become: true
 
@@ -85,6 +94,9 @@
             message:
               - "Error: {{ _homepage_lnav_marker }}"
               - at verify (/app/verify.js:7:1)
+              # Homepage's logger appends an error's cause on its own line.
+              - "caused by: TypeError: fetch failed"
+              - at fetch (/app/fetch.js:3:4)
 
 - name: _verify | Exercise homepage fluent-bit record contracts
   import_role:

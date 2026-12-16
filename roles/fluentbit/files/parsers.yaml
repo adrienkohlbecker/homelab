@@ -42,7 +42,7 @@ multiline_parsers:
         regex: '/^\[[^]]+\] (?:\x1b\[[0-9;]*m)?(error|warn|info|http|verbose|debug|silly)/'
         next_state: continuation
       - state: continuation
-        regex: '/^([[:space:]]+at |Caused by:|[A-Za-z_$][A-Za-z0-9_$.]*(Error|Exception):)/'
+        regex: '/^([[:space:]]+at |[Cc]aused by:|[A-Za-z_$][A-Za-z0-9_$.]*(Error|Exception):)/'
         next_state: continuation
 
   - name: multiline_sonarr
