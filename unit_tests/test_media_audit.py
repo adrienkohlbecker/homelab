@@ -96,6 +96,56 @@ def findings(conn: sqlite3.Connection) -> dict[str, list[str]]:
     return {key: lines for key, _title, lines in audit.run_sql_checks(conn, ["eng", "fre"])}
 
 
+HDR10_TAGS = {"ColorTransfer": "smpte2084", "ColorPrimaries": "bt2020", "ColorSpace": "bt2020nc"}
+
+
+def test_dolby_vision_checks_follow_jellyfin_validity(tmp_path: Path) -> None:
+    path = tmp_path / "jellyfin.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        cases: dict[str, dict[str, object]] = {
+            "P8 HDR10": {"DvProfile": 8, "DvBlSignalCompatibilityId": 1, **HDR10_TAGS},
+            "P8 HDR10 upper case": {
+                "DvProfile": 8, "DvBlSignalCompatibilityId": 1, "ColorTransfer": "SMPTE2084",
+                "ColorPrimaries": "BT2020", "ColorSpace": "BT2020NC",
+            },
+            "P8 SDR untagged": {"DvProfile": 8, "DvBlSignalCompatibilityId": 2},
+            "P10 no base compat": {"DvProfile": 10, "DvBlSignalCompatibilityId": 0},
+            "P8 HDR10 bt709": {
+                "DvProfile": 8, "DvBlSignalCompatibilityId": 1, **HDR10_TAGS, "ColorPrimaries": "bt709",
+            },
+            "P8 HLG tagged PQ": {"DvProfile": 8, "DvBlSignalCompatibilityId": 4, **HDR10_TAGS},
+            "P10 compat 6": {"DvProfile": 10, "DvBlSignalCompatibilityId": 6, **HDR10_TAGS},
+            "P7": {"DvProfile": 7, **HDR10_TAGS},
+        }  # fmt: skip
+        for name, fields in cases.items():
+            add_item(db, name)
+            add_stream(db, name, 0, 1, "hevc", **fields)
+            add_stream(db, name, 1, 0, "truehd", Language="eng", IsDefault=1)
+    result = findings(audit.connect(str(path)))
+    assert result["dv_invalid"] == [
+        "P10 compat 6 -- P10 compat 6: compat id smpte2084/bt2020/bt2020nc",
+        "P8 HDR10 bt709 -- P8 compat 1: colour tags smpte2084/bt709/bt2020nc",
+        "P8 HLG tagged PQ -- P8 compat 4: colour tags smpte2084/bt2020/bt2020nc",
+    ]
+    assert result["dv_el"] == ["P7 -- P7"]
+    assert result["truehd_at_risk"] == [
+        "P10 compat 6 -- hevc P10, truehd",
+        "P7 -- hevc P7, truehd",
+        "P8 HDR10 bt709 -- hevc P8, truehd",
+        "P8 HLG tagged PQ -- hevc P8, truehd",
+    ]
+
+
+def test_dv_expected_transfer_matches_the_sql_case(tmp_path: Path) -> None:
+    db = sqlite3.connect(tmp_path / "t.db")
+    db.execute("create table v (DvProfile integer, DvBlSignalCompatibilityId integer)")
+    combos = [(profile, compat) for profile in (5, 7, 8, 10) for compat in (None, 0, 1, 2, 4, 6)]
+    db.executemany("insert into v values (?, ?)", combos)
+    rows = db.execute(f"select DvProfile, DvBlSignalCompatibilityId, {audit.DV_EXPECTED_TRANSFER} from v").fetchall()
+    assert rows == [(p, c, audit.dv_expected_transfer(p, c)) for p, c in combos]
+
+
 def test_connect_opens_the_database_read_only(library: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         library.execute("delete from BaseItems")
@@ -103,8 +153,7 @@ def test_connect_opens_the_database_read_only(library: sqlite3.Connection) -> No
 
 def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> None:
     result = findings(library)
-    assert result["dv_invalid"] == ["Dovi -- P8 compat 6"]
-    assert result["dv_colour_tags"] == ["Dovi -- P8 compat 6: ?/?/?"]
+    assert result["dv_invalid"] == ["Dovi -- P8 compat 6: compat id ?/?/?"]
     assert result["truehd_at_risk"] == ["Dovi -- hevc P8, truehd"]
     assert result["frame_rate_mismatch"] == ["Dubbed: header 50.000, average 25.000 x1"]
     assert result["video_codec"] == ["mpeg4 Advanced Simple Profile: 1 -- e.g. Dubbed"]

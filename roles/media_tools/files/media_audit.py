@@ -100,29 +100,49 @@ ODD_FPS = """v.RealFrameRate is not null and not exists (
                  union all select 30 union all select 50 union all select 59.94 union all select 60)
   where abs(v.RealFrameRate - r) < 0.01)"""
 IMAGE_SUBS = "('pgssub', 'hdmv_pgs_subtitle', 'dvdsub', 'dvd_subtitle', 'dvbsub', 'vobsub')"
-DV_INVALID = "((v.DvProfile = 8 and coalesce(v.DvBlSignalCompatibilityId, -1) not in (1, 2, 4)) or v.DvProfile = 7)"
+# Dolby Vision validity mirrors Jellyfin 12's MediaStream.GetVideoColorRange:
+# P8 accepts compat id 1, 2 or 4 and P10 also 0; a compat id that names an
+# HDR base layer (P8/P10 compat 1 or 4, and P7) also needs base-layer colour
+# tags of bt2020 primaries, a bt2020nc matrix, and the matching transfer.
+# Anything else is DOVIInvalid and plays as plain HDR/SDR. The SQL case and
+# dv_expected_transfer() are the same table; a unit test keeps them in step.
+DV_EXPECTED_TRANSFER = """(case
+  when v.DvProfile = 7 or (v.DvProfile in (8, 10) and v.DvBlSignalCompatibilityId = 1) then 'smpte2084'
+  when v.DvProfile in (8, 10) and v.DvBlSignalCompatibilityId = 4 then 'arib-std-b67' end)"""
+DV_BAD_COMPAT = """((v.DvProfile = 8 and coalesce(v.DvBlSignalCompatibilityId, -1) not in (1, 2, 4))
+  or (v.DvProfile = 10 and coalesce(v.DvBlSignalCompatibilityId, -1) not in (0, 1, 2, 4)))"""
+DV_BAD_TAGS = f"""({DV_EXPECTED_TRANSFER} is not null
+  and (lower(coalesce(v.ColorTransfer, '')) != {DV_EXPECTED_TRANSFER}
+       or lower(coalesce(v.ColorPrimaries, '')) != 'bt2020' or lower(coalesce(v.ColorSpace, '')) != 'bt2020nc'))"""
+DV_INVALID = f"({DV_BAD_COMPAT} or {DV_BAD_TAGS})"
 HI10P = "(v.Codec = 'h264' and (v.BitDepth >= 10 or v.Profile like 'High 10%'))"
 # Video a typical hardware client cannot direct play: the stream transcodes,
-# and with it any audio HLS cannot carry.
-VIDEO_TRANSCODE_RISK = f"({DV_INVALID} or {HI10P} or v.Codec not in ('h264', 'hevc', 'vp9'))"
+# and with it any audio HLS cannot carry. P7's enhancement layer counts too.
+VIDEO_TRANSCODE_RISK = f"({DV_INVALID} or v.DvProfile = 7 or {HI10P} or v.Codec not in ('h264', 'hevc', 'vp9'))"
+
+
+def dv_expected_transfer(profile: int, compat: int | None) -> str | None:
+    """The base-layer transfer Jellyfin requires for a Dolby Vision profile and compat id, if any."""
+    if profile == 7 or (profile in (8, 10) and compat == 1):
+        return "smpte2084"
+    if profile in (8, 10) and compat == 4:
+        return "arib-std-b67"
+    return None
+
 
 # (key, title, query). Each query returns one text column, one finding per row.
 # Named parameters: :keep_subs is a JSON array of subtitle languages.
 SQL_CHECKS: list[tuple[str, str, str]] = [
-    ("dv_invalid", "Dolby Vision Jellyfin classes as invalid (P8 compat id not 1/2/4) or with an enhancement layer (P7)",
-     f"""select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?')
-         from items i join v on v.ItemId = i.Id where {DV_INVALID} order by 1"""),
-    ("dv_colour_tags", "Dolby Vision P8/P10 with base-layer colour tags newer Jellyfin releases reject"
-                       " (needs PQ, or HLG for compat 4, with bt2020 primaries and bt2020nc matrix)",
-     """select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?') || ': '
+    ("dv_invalid", "Dolby Vision Jellyfin marks invalid and plays as plain HDR/SDR: an out-of-spec compat id"
+                   " (P8 not 1/2/4, P10 not 0/1/2/4), or base-layer colour tags that do not match it"
+                   " (PQ, or HLG for compat 4, with bt2020 primaries and a bt2020nc matrix)",
+     f"""select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?') || ': '
+               || case when {DV_BAD_COMPAT} then 'compat id' else 'colour tags' end || ' '
                || coalesce(nullif(v.ColorTransfer, ''), '?') || '/' || coalesce(nullif(v.ColorPrimaries, ''), '?')
                || '/' || coalesce(nullif(v.ColorSpace, ''), '?')
-        from items i join v on v.ItemId = i.Id
-        where v.DvProfile in (8, 10) and coalesce(v.DvBlSignalCompatibilityId, -1) != 2
-          and (coalesce(v.ColorTransfer, '') != case when v.DvBlSignalCompatibilityId = 4
-                                                     then 'arib-std-b67' else 'smpte2084' end
-               or coalesce(v.ColorPrimaries, '') != 'bt2020' or coalesce(v.ColorSpace, '') != 'bt2020nc')
-        order by 1"""),
+         from items i join v on v.ItemId = i.Id where {DV_INVALID} order by 1"""),
+    ("dv_el", "Dolby Vision P7 with an enhancement layer (most clients transcode it; media_fix redownload dv_el)",
+     """select i.Title || ' -- P7' from items i join v on v.ItemId = i.Id where v.DvProfile = 7 order by 1"""),
     ("video_codec", "Video codec other than H.264/HEVC/VP9 (AV1, MPEG-4 ASP, ... need a software decoder or a transcode)",
      """select v.Codec || coalesce(' ' || nullif(v.Profile, ''), '') || ': ' || count(*) || ' -- e.g. ' || min(i.Title)
         from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')

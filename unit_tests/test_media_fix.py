@@ -107,7 +107,8 @@ def test_dovi_records_describe_the_configuration(dovi_file: Path) -> None:
     assert fix.describe_dovi(record) == "v1.0 profile=8 level=6 rpu=1 el=0 bl=1 bl_compat_id=6"
 
 
-def test_cmd_dovi_patches_one_nibble_only_with_apply(dovi_file: Path) -> None:
+def test_cmd_dovi_patches_one_nibble_only_with_apply(dovi_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fix, "probe_colour", lambda _path: ("smpte2084", "bt2020", "bt2020nc"))
     before = dovi_file.read_bytes()
     fix.cmd_dovi(argparse.Namespace(path=str(dovi_file), set=1, expect=6, apply=False))
     assert dovi_file.read_bytes() == before
@@ -116,6 +117,22 @@ def test_cmd_dovi_patches_one_nibble_only_with_apply(dovi_file: Path) -> None:
     assert [i for i, (a, b) in enumerate(zip(before, after, strict=True)) if a != b] == [before.index(b"\x60")]
     [(_kind, _offset, record)] = fix.dovi_records(str(dovi_file))
     assert record[4] == 0x10
+
+
+def test_cmd_dovi_refuses_colour_tags_jellyfin_would_reject(dovi_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fix, "probe_colour", lambda _path: ("smpte2084", "bt709", "bt709"))
+    before = dovi_file.read_bytes()
+    with pytest.raises(SystemExit, match="colour tags smpte2084/bt709/bt709 do not match compat 1"):
+        fix.cmd_dovi(argparse.Namespace(path=str(dovi_file), set=1, expect=6, apply=True))
+    assert dovi_file.read_bytes() == before
+
+
+def test_cmd_dovi_skips_the_colour_check_for_an_sdr_base(dovi_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_probe(_path: str) -> tuple[str, str, str]:
+        raise AssertionError("compat 2 needs no colour tags")
+
+    monkeypatch.setattr(fix, "probe_colour", no_probe)
+    fix.cmd_dovi(argparse.Namespace(path=str(dovi_file), set=2, expect=6, apply=False))
 
 
 def test_cmd_dovi_refuses_an_unexpected_current_id(dovi_file: Path) -> None:

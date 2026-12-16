@@ -345,6 +345,22 @@ def describe_dovi(record: bytes) -> str:
     )
 
 
+def probe_colour(path: str) -> tuple[str, str, str]:
+    """(transfer, primaries, matrix) of the first video stream via Jellyfin's ffprobe."""
+    stream = json.loads(
+        subprocess.run(
+            [
+                *audit.FFPROBE, "-v", "error", "-of", "json", "-select_streams", "v:0",
+                "-show_entries", "stream=color_transfer,color_primaries,color_space", path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )["streams"][0]  # fmt: skip
+    return stream.get("color_transfer", ""), stream.get("color_primaries", ""), stream.get("color_space", "")
+
+
 def cmd_dovi(args: argparse.Namespace) -> None:
     path = audit.host_path(container_path(args.path))
     records = list(dovi_records(path))
@@ -361,6 +377,17 @@ def cmd_dovi(args: argparse.Namespace) -> None:
     _kind, offset, record = records[0]
     if record[4] >> 4 != args.expect:
         sys.exit(f"bl_compat_id is {record[4] >> 4}, not {args.expect}; not patching")
+    # A compat id that names an HDR base layer only counts as valid Dolby
+    # Vision when the base layer's colour tags agree; patching the id alone
+    # would leave Jellyfin classing the file as invalid.
+    transfer = audit.dv_expected_transfer(record[2] >> 1, args.set)
+    if transfer:
+        tags = probe_colour(container_path(args.path))
+        if tuple(tag.lower() for tag in tags) != (transfer, "bt2020", "bt2020nc"):
+            sys.exit(
+                f"colour tags {'/'.join(tags)} do not match compat {args.set} "
+                f"({transfer}/bt2020/bt2020nc); Jellyfin would still mark it invalid, not patching"
+            )
     old, new = record[4], (args.set << 4) | (record[4] & 0x0F)
     if not args.apply:
         print(f"would patch byte {offset + 4}: {old:#04x} -> {new:#04x}")
