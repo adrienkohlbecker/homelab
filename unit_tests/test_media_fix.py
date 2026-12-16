@@ -311,6 +311,14 @@ def test_note_hardlinks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert capsys.readouterr().out == "    note: a.mkv has 1 other hard link(s), which the edit changes too\n"
 
 
+def test_selected_matches_whole_path_components() -> None:
+    assert fix.selected("/media/TV/Show/e1.mkv", [])
+    assert fix.selected("/media/TV/Show/e1.mkv", ["/media/TV/Show"])
+    assert fix.selected("/media/TV/Show/e1.mkv", ["/media/TV/Show/"])
+    assert fix.selected("/media/TV/Show/e1.mkv", ["/media/TV/Show/e1.mkv"])
+    assert not fix.selected("/media/TV/Show 2/e1.mkv", ["/media/TV/Show"])
+
+
 def test_nearest_rate_refuses_an_ambiguous_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(audit, "measured_fps", lambda _path: 23.977)
     assert fix.nearest_rate("/media/TV/a.mkv") == (24000, 1001)

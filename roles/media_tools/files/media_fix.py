@@ -252,11 +252,16 @@ def propedit_args(path: str, edits: dict[int, list[str]]) -> list[str]:
     return args
 
 
+def selected(path: str, wanted: list[str]) -> bool:
+    """Whether path is one of the wanted files or folders (container paths); all paths when none are."""
+    return not wanted or any(path == p or path.startswith(p.rstrip("/") + "/") for p in wanted)
+
+
 def library_mkvs(prefixes: list[str]) -> Iterator[str]:
     conn = audit.connect(audit.JELLYFIN_DB)
     wanted = [container_path(p) for p in prefixes]
     for (path,) in conn.execute("select Path from items where Ext = 'mkv' order by Path"):
-        if not wanted or any(path.startswith(p) for p in wanted):
+        if selected(path, wanted):
             yield path
 
 
@@ -1169,7 +1174,7 @@ def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> str:
 def cmd_drop_english_subs(args: argparse.Namespace) -> None:
     wanted = [container_path(p) for p in args.paths]
     library = list(audit.policy_items(audit.connect(audit.JELLYFIN_DB)))
-    items = [item for item in library if not wanted or any(item.path.startswith(p) for p in wanted)]
+    items = [item for item in library if selected(item.path, wanted)]
     base = audit.load_config()["bazarr"]
     profile = audit.bazarr_profile_id(base, args.bazarr_profile)
     titles = [t for t in audit.bazarr_titles(base) if any(t.covers(item.path) for item in items)]
