@@ -45,6 +45,7 @@ source.
 """
 
 import argparse
+import codecs
 import collections
 import json
 import os
@@ -515,19 +516,54 @@ def cmd_dovi(args: argparse.Namespace) -> None:
 # --- subtitles ----------------------------------------------------------------
 
 SUBTITLE_BACKUPS = Path("/var/lib/media_audit/subtitle_backups")
+# UTF-32 first: its little-endian BOM starts with UTF-16's.
+BOMS = [
+    (codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"),
+]  # fmt: skip
+# Windows Western (cp1252) is the usual legacy encoding of French and English
+# subtitles; in another language it decodes without error but to mojibake.
+CP1252_LANGUAGES = {"fr", "fre", "fra", "french", "en", "eng", "english"}
+
+
+def subtitle_encoding(data: bytes, name: str, explicit: str | None) -> str | None:
+    """The encoding to read a non-UTF-8 sidecar with, or None when the operator must name one.
+
+    A UTF-16/32 byte order mark decides; then --encoding; then cp1252 for a
+    French or English sidecar (by the language tokens in its name).
+    """
+    bom = next((encoding for mark, encoding in BOMS if data.startswith(mark)), None)
+    if bom:
+        return bom
+    if explicit:
+        return explicit
+    tokens = set(name.lower().split(".")[1:-1])
+    return "cp1252" if tokens & CP1252_LANGUAGES else None
+
+
+def versioned_backup(backup: Path) -> Path:
+    """backup, or backup.1, backup.2, ... when earlier conversions already used the name."""
+    candidate, n = backup, 0
+    while candidate.exists():
+        n += 1
+        candidate = backup.with_name(f"{backup.name}.{n}")
+    return candidate
 
 
 def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, apply: bool) -> str:
     """Re-encode one sidecar subtitle as UTF-8, keeping the original under backup_root/rel.
 
-    Raises UnicodeDecodeError when the bytes are not valid in `encoding`.
+    Raises UnicodeDecodeError when the bytes are not valid in `encoding`, and
+    ValueError when the text decodes to NULs (UTF-16 read as a single-byte encoding).
     """
     identity = regular_file(path)
     text = path.read_bytes().decode(encoding)
+    if "\x00" in text:
+        raise ValueError(f"decodes to NUL characters in {encoding}")
     sample = next((line.strip() for line in text.splitlines() if not line.isascii()), "")
     if not apply:
         return f"would convert {rel} from {encoding}: {sample[:70]}"
-    backup = backup_root / rel
+    backup = versioned_backup(backup_root / rel)
     backup.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, backup)
     tmp = sibling_temp(path, ".utf8.tmp")
@@ -547,11 +583,20 @@ def cmd_subtitles(args: argparse.Namespace) -> None:
     root = audit.HOST_MEDIA
     failed = 0
     for rel in audit.non_utf8_subtitles(root):
+        path = Path(root) / rel
+        encoding = subtitle_encoding(path.read_bytes()[:4], path.name, args.encoding)
+        if not encoding:
+            failed += 1
+            print(f"skipped {rel}: not French or English by its name; pass --encoding")
+            continue
         try:
-            print(convert_subtitle(Path(root) / rel, rel, args.encoding, SUBTITLE_BACKUPS, args.apply))
+            print(convert_subtitle(path, rel, encoding, SUBTITLE_BACKUPS, args.apply))
         except UnicodeDecodeError as error:
             failed += 1
-            print(f"skipped {rel}: not valid {args.encoding} ({error.reason} at byte {error.start})")
+            print(f"skipped {rel}: not valid {encoding} ({error.reason} at byte {error.start})")
+        except ValueError as error:
+            failed += 1
+            print(f"skipped {rel}: {error}")
     if failed:
         sys.exit(f"{failed} files need another --encoding")
 
@@ -859,7 +904,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     dovi.set_defaults(func=cmd_dovi)
 
     subtitles = sub.add_parser("subtitles", help="re-encode non-UTF-8 sidecar subtitles as UTF-8")
-    subtitles.add_argument("--encoding", default="cp1252", help="source encoding (default: Windows Western)")
+    subtitles.add_argument(
+        "--encoding",
+        help="source encoding (default: a UTF-16/32 byte order mark, else Windows Western for fr/en sidecars)",
+    )
     subtitles.set_defaults(func=cmd_subtitles)
 
     hi = sub.add_parser("hi", help="add the hi flag to sidecar subtitles that read as hearing-impaired")

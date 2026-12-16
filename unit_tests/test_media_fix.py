@@ -1,6 +1,7 @@
 """Unit tests for roles/media_tools/files/media_fix.py."""
 
 import argparse
+import codecs
 import json
 import sqlite3
 from pathlib import Path
@@ -259,6 +260,43 @@ def test_convert_subtitle_reencodes_and_keeps_a_backup(tmp_path: Path) -> None:
     assert sub.read_bytes() == "1\r\n00:00:01,000 --> 00:00:02,000\r\nÇa coûte 5 €\r\n".encode()
     assert (backups / "e1.fr.srt").read_bytes() == original
     assert sorted(p.name for p in sub.parent.iterdir()) == ["e1.fr.srt"]
+
+
+@pytest.mark.parametrize(
+    ("data", "name", "explicit", "expected"),
+    [
+        ("x".encode("utf-16"), "e1.de.srt", None, "utf-16"),
+        ("x".encode("utf-32"), "e1.srt", "cp1252", "utf-32"),
+        (b"\xe9t\xe9", "e1.fr.srt", None, "cp1252"),
+        (b"\xe9t\xe9", "e1.eng.hi.srt", None, "cp1252"),
+        (b"\xe9t\xe9", "e1.ru.srt", None, None),
+        (b"\xe9t\xe9", "Frasier.srt", None, None),
+        (b"\xe9t\xe9", "e1.ru.srt", "cp1251", "cp1251"),
+    ],
+)
+def test_subtitle_encoding(data: bytes, name: str, explicit: str | None, expected: str | None) -> None:
+    assert fix.subtitle_encoding(data, name, explicit) == expected
+
+
+def test_convert_subtitle_reads_utf16_and_versions_backups(tmp_path: Path) -> None:
+    sub = tmp_path / "e1.fr.srt"
+    sub.write_bytes("1\n00:00:01,000 --> 00:00:02,000\nÉté\n".encode("utf-16"))
+    backups = tmp_path / "backups"
+    (backups).mkdir()
+    (backups / "e1.fr.srt").write_bytes(b"earlier")
+    assert fix.convert_subtitle(sub, "e1.fr.srt", "utf-16", backups, apply=True).endswith(": Été")
+    assert sub.read_text(encoding="utf-8") == "1\n00:00:01,000 --> 00:00:02,000\nÉté\n"
+    assert (backups / "e1.fr.srt").read_bytes() == b"earlier"
+    assert (backups / "e1.fr.srt.1").read_bytes().startswith(codecs.BOM_UTF16)
+
+
+def test_convert_subtitle_refuses_text_that_decodes_to_nuls(tmp_path: Path) -> None:
+    sub = tmp_path / "e1.fr.srt"
+    original = "Été".encode("utf-16-le")
+    sub.write_bytes(original)
+    with pytest.raises(ValueError, match="NUL"):
+        fix.convert_subtitle(sub, "e1.fr.srt", "cp1252", tmp_path / "b", apply=True)
+    assert sub.read_bytes() == original
 
 
 def test_convert_subtitle_refuses_bytes_invalid_in_the_encoding(tmp_path: Path) -> None:
