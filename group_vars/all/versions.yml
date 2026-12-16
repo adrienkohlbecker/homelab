@@ -20,7 +20,7 @@
 
 adguard_image:       docker.io/adguard/adguardhome:v0.107.77  # 2026-06-02
 authelia_image:      docker.io/authelia/authelia:4.39.19  # 2026-04-12
-bazarr_image:        docker.io/linuxserver/bazarr:1.5.2  # 2026-05-11
+bazarr_image:        docker.io/linuxserver/bazarr:1.6.3  # 2026-12-13
 
 bunk_unifi_network_image: docker.io/linuxserver/unifi-network-application:10.6.109-ls157  # 2026-12-02
 # AVX-free build from https://github.com/dev-ferris/overleaf-noavx/tree/main/mongodb-noavx

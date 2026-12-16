@@ -1,10 +1,11 @@
----
 addic7ed:
   cookies: ''
   password: ''
   user_agent: ''
   username: ''
   vip: false
+altyazidb:
+  api_key: ''
 analytics:
   enabled: false
 anidb:
@@ -19,7 +20,13 @@ anticaptcha:
 assrt:
   token: ''
 auth:
+  allow_iframe_embedding: false
   apikey: {{ bazarr_api_key }}
+  oidc_allowed_subjects: []
+  oidc_client_id: ''
+  oidc_client_secret_file: ''
+  oidc_issuer: ''
+  oidc_redirect_uri: ''
   password: ''
   type: null
   username: ''
@@ -34,6 +41,8 @@ backup:
   retention: 31
 betaseries:
   token: ''
+captchaai:
+  captchaai_key: ''
 cinemaz:
   cookies: ''
   user_agent: ''
@@ -46,34 +55,45 @@ embeddedsubtitles:
   fallback_lang: en
   hi_fallback: false
   included_codecs: []
+  prefer_embedded: false
   timeout: 600
   unknown_as_fallback: false
+  use_mediainfo: false
 general:
   adaptive_searching: true
   adaptive_searching_delay: 3w
   adaptive_searching_delta: 1w
+  allowed_hosts: []
   anti_captcha_provider: anti-captcha
   auto_update: false
   base_url: ''
   branch: master
   chmod: '0660'
   chmod_enabled: true
+  concurrent_jobs: 4
   days_to_upgrade_subs: 7
   debug: false
   default_und_audio_lang: ''
   default_und_embedded_subtitles_lang: ''
+  disable_all_providers_ssl_verify: false
   dont_notify_manual_actions: false
   embedded_subs_show_desired: true
   embedded_subtitles_parser: ffprobe
+  enable_strm_support: false
   enabled_integrations: []
   enabled_providers:
   - opensubtitlescom
-  - gestdown
+  - subvault
+  external_webhook_password: ''
+  external_webhook_url: ''
+  external_webhook_username: ''
   flask_secret_key: {{ bazarr_flask_secret_key }}
   hi_extension: hi
+  hostname: bazarr
   ignore_ass_subs: false
   ignore_pgs_subs: false
   ignore_vobsub_subs: false
+  instance_name: Bazarr
   ip: '*'
   language_equals: []
   minimum_score: 90
@@ -82,6 +102,7 @@ general:
   movie_default_profile: ''
   movie_tag_enabled: false
   multithreading: true
+  notify_if_nothing_is_missing_for_signalr_event: false
   page_size: 25
   parse_embedded_audio_track: true
   path_mappings: []
@@ -94,16 +115,21 @@ general:
   serie_default_enabled: false
   serie_default_profile: ''
   serie_tag_enabled: false
+  show_live_badge: true
   single_language: false
   skip_hashing: false
   subfolder: current
   subfolder_custom: ''
   subzero_mods: remove_HI,remove_tags
   theme: auto
+  trusted_proxy: []
   upgrade_frequency: 12
   upgrade_manual: true
   upgrade_subs: true
   use_embedded_subs: true
+  use_external_webhook: false
+  use_jellyfin: false
+  use_m49_language_tag: false
   use_plex: false
   use_postprocessing: false
   use_postprocessing_threshold: false
@@ -112,12 +138,25 @@ general:
   use_radarr: {{ 'false' if qemu_test else 'true' }}
   use_scenename: true
   use_sonarr: {{ 'false' if qemu_test else 'true' }}
+  use_whisper_fallback: false
+  use_whisper_fallback_on_import: false
+  use_whisper_fallback_series: false
   utf8_encode: true
   wanted_search_frequency: 6
   wanted_search_frequency_movie: 6
 hdbits:
   passkey: ''
   username: ''
+jellyfin:
+  apikey: ''
+  movie_library: []
+  movie_library_ids: []
+  refresh_method: immediate
+  series_library: []
+  series_library_ids: []
+  update_movie_library: false
+  update_series_library: false
+  url: ''
 jimaku:
   api_key: ''
   enable_ai_subs: false
@@ -143,57 +182,61 @@ log:
   ignore_case: false
   include_filter: ''
   use_regex: false
-movie_scores:
-  audio_codec: 3
-  edition: 1
-  hash: 119
-  hearing_impaired: 1
-  release_group: 13
-  resolution: 2
-  source: 7
-  streaming_service: 1
-  title: 60
-  video_codec: 2
-  year: 30
 napiprojekt:
+  hash_only: false
   only_authors: false
   only_real_names: false
 napisy24:
   password: ''
   username: ''
-opensubtitles:
-  password: ''
-  skip_wrong_fps: false
-  ssl: false
-  timeout: 15
-  use_tag_search: false
-  username: ''
-  vip: false
 opensubtitlescom:
   include_ai_translated: false
+  include_machine_translated: false
   password: {{ bazarr_opensubtitles_com_password }}
   use_hash: true
   username: {{ bazarr_opensubtitles_com_username }}
+pipocas:
+  password: ''
+  username: ''
 plex:
   apikey: ''
+  auth_method: apikey
+  client_identifier: ''
+  disable_auto_migration: false
+  email: ''
+  encryption_key: Lhrcsce34E8_LgDadd9OMdoCvuGZpeu1KCoHOkZ9tOY
   ip: 127.0.0.1
-  movie_library: ''
+  migration_attempted: false
+  migration_successful: false
+  migration_timestamp: ''
+  movie_library: []
+  movie_library_ids: []
   port: 32400
-  series_library: ''
+  series_library: []
+  series_library_ids: []
+  server_local: false
+  server_machine_id: ''
+  server_name: ''
+  server_url: ''
   set_episode_added: false
   set_movie_added: false
   ssl: false
+  token: ''
   update_movie_library: false
   update_series_library: false
-podnapisi:
-  verify_ssl: true
+  user_id: ''
+  username: ''
 postgresql:
   database: ''
   enabled: false
   host: localhost
   password: ''
   port: 5432
+  url: ''
   username: ''
+prijevodionline:
+  allow_paid_translations: false
+  api_key: ''
 proxy:
   exclude:
   - localhost
@@ -214,24 +257,12 @@ radarr:
   http_timeout: 60
   ip: radarr.dns.podman
   movies_sync: 60
+  movies_sync_on_live: true
   only_monitored: false
   port: 7878
   ssl: false
   sync_only_monitored_movies: false
   use_ffprobe_cache: true
-series_scores:
-  audio_codec: 3
-  episode: 30
-  hash: 359
-  hearing_impaired: 1
-  release_group: 14
-  resolution: 2
-  season: 30
-  series: 180
-  source: 7
-  streaming_service: 1
-  video_codec: 2
-  year: 90
 sonarr:
   apikey: {{ sonarr_api_key }}
   base_url: ''
@@ -247,29 +278,56 @@ sonarr:
   only_monitored: false
   port: 8989
   series_sync: 60
+  series_sync_on_live: true
   ssl: false
   sync_only_monitored_episodes: false
   sync_only_monitored_series: false
   use_ffprobe_cache: true
 subdl:
+  ai_translate: false
   api_key: ''
+  include_ai_translated: false
 subf2m:
   user_agent: ''
   verify_ssl: true
+subhd:
+  base_url: https://subhd.tv
+subsarr:
+  base_url: ''
+subsdump:
+  api_key: ''
+  base_url: ''
+subsource:
+  apikey: ''
+subsro:
+  api_key: ''
 subsync:
+  auto_use_original_language: false
   checker:
     blacklisted_languages: []
     blacklisted_providers: []
+  concurrent_syncs: 1
   debug: false
+  engine: ffsubsync
   force_audio: false
   gss: true
+  lapse_path: ''
+  lapse_url: ''
   max_offset_seconds: 60
   no_fix_framerate: true
+  quality_max_framerate_deviation: 0.1
+  quality_max_offset_seconds: 30
+  quality_min_score: 0.0
   subsync_movie_threshold: 70
   subsync_threshold: 90
+  use_original_language: false
   use_subsync: false
   use_subsync_movie_threshold: false
   use_subsync_threshold: false
+subtitlecat:
+  include_machine_translated: false
+subx:
+  api_key: ''
 titlovi:
   password: ''
   username: ''
@@ -278,6 +336,23 @@ titulky:
   password: ''
   skip_wrong_fps: false
   username: ''
+translator:
+  default_score: 50
+  gemini_batch_size: 300
+  gemini_keys: []
+  gemini_model: gemini-2.0-flash
+  lingarr_timeout: 1920
+  lingarr_token: ''
+  lingarr_url: http://lingarr:9876
+  openai_api_key: ''
+  openai_base_url: ''
+  openai_batch_size: 12
+  openai_model: ''
+  openai_timeout: 180
+  translate_fallback_enabled: false
+  translate_fallback_source_language: en
+  translator_info: true
+  translator_type: google_translate
 turkcealtyaziorg:
   cookies: ''
   user_agent: ''
