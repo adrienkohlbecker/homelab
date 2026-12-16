@@ -1408,7 +1408,12 @@ def title_findings(files: Iterable[EpisodeFile], episodes_by_series: dict[str, l
 
 
 def ending_text(path: str, runtime: float) -> str | None:
-    """The text of the first subtitle track over the last tenth of a file, or None without enough of it."""
+    """The last 20 text lines of the first subtitle track, or None without enough of them.
+
+    Reading starts at nine tenths of the runtime; keeping only the last lines
+    makes the text independent of that start, which differs between two
+    encodes of one episode a few seconds apart.
+    """
     result = subprocess.run(
         [
             *FFMPEG,
@@ -1432,14 +1437,16 @@ def ending_text(path: str, runtime: float) -> str | None:
     )
     lines = [line.strip() for line in result.stdout.splitlines()]
     text = [line for line in lines if line and "-->" not in line and not line.isdigit()]
-    return "\n".join(text) if result.returncode == 0 and len(text) >= 5 else None
+    return "\n".join(text[-20:]) if result.returncode == 0 and len(text) >= 5 else None
 
 
 def duplicate_findings(files: Iterable[EpisodeFile], ending: Callable[[str, float], str | None]) -> list[str]:
-    """Files of one series that run the same length (within 1 s) and end on the same subtitle text.
+    """Files of one series that run about the same length and end on the same subtitle text.
 
-    Same-length episodes are common (fixed-length shows), so the subtitle
-    text decides; files with no text subtitle track are not compared.
+    Runtimes chain within 5 s, since two encodes of one episode can differ by
+    a few seconds (3.4 s measured). Same-length episodes are common
+    (fixed-length shows), so the subtitle text decides; files with no text
+    subtitle track are not compared.
     """
     by_series: dict[str, list[EpisodeFile]] = collections.defaultdict(list)
     for file in files:
@@ -1450,7 +1457,7 @@ def duplicate_findings(files: Iterable[EpisodeFile], ending: Callable[[str, floa
         series_files.sort(key=lambda f: f.runtime)
         group: list[EpisodeFile] = []
         for file in [*series_files, None]:
-            if file and group and file.runtime - group[-1].runtime <= 1:
+            if file and group and file.runtime - group[-1].runtime <= 5:
                 group.append(file)
                 continue
             if len(group) > 1:

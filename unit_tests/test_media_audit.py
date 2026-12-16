@@ -1099,7 +1099,7 @@ def test_repeated_content_compares_same_length_files_by_their_ending() -> None:
     endings = {"a": "same ending", "b": "same ending", "c": "other ending", "d": None, "e": "same ending"}
     files = [
         audit.EpisodeFile("Show", "a", "", 1000.0, [SHOW[0]]),
-        audit.EpisodeFile("Show", "b", "", 1000.6, [SHOW[1]]),
+        audit.EpisodeFile("Show", "b", "", 1003.4, [SHOW[1]]),
         audit.EpisodeFile("Show", "c", "", 1000.2, [SHOW[2]]),
         audit.EpisodeFile("Show", "d", "", 1000.1, [SHOW[3]]),
         audit.EpisodeFile("Show", "e", "", 1300.0, [SHOW[4]]),
@@ -1113,6 +1113,19 @@ def test_repeated_content_compares_same_length_files_by_their_ending() -> None:
 
     assert audit.duplicate_findings(files, ending) == ["Show: S02E01, S02E02 end on the same subtitles"]
     assert sorted(read) == ["a", "b", "c", "d"]
+
+
+def test_ending_text_ignores_where_reading_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    def srt(first: int) -> str:
+        return "".join(f"{n}\n00:00:{n:02d},000 --> 00:00:{n:02d},500\nline {n}\n\n" for n in range(first, 31))
+
+    outputs = iter([srt(1), srt(4), srt(28)])
+    monkeypatch.setattr(
+        audit.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, next(outputs), "")
+    )
+    early, late, short = (audit.ending_text("x.mkv", 1000.0) for _ in range(3))
+    assert early == late == "\n".join(f"line {n}" for n in range(11, 31))
+    assert short is None
 
 
 def test_sonarr_episode_files_maps_files_to_episodes(monkeypatch: pytest.MonkeyPatch) -> None:
