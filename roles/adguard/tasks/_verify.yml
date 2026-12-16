@@ -22,12 +22,12 @@
 
 - name: _verify | Bridge gateway uses the persistent client
   uri:
-    url: >-
-      {{
-        'http://127.0.0.1:' ~ service_ports.adguard
-        ~ '/control/clients/find?ip0='
-        ~ adguard_verify_network.networks[0].subnets[0].gateway
-      }}
+    url: "http://127.0.0.1:{{ service_ports.adguard }}/control/clients/search"
+    method: POST
+    body_format: json
+    body:
+      clients:
+        - id: "{{ adguard_verify_network.networks[0].subnets[0].gateway }}"
     status_code: 200
   register: adguard_verify_gateway_client
   failed_when: >-
