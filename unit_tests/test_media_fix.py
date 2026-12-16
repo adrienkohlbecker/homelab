@@ -147,6 +147,37 @@ def test_remux_one_keeps_the_source_when_a_stream_is_lost(fake_remux: dict[str, 
     assert sorted(p.name for p in source.parent.iterdir()) == ["e1.mp4", "e1.trickplay"]
 
 
+def test_remux_one_refuses_a_symlinked_source(fake_remux: dict[str, Any]) -> None:
+    source: Path = fake_remux["source"]
+    link = source.with_name("e2.mp4")
+    link.symlink_to(source)
+    with pytest.raises(RuntimeError, match="not a regular file"):
+        fix.remux_one(str(link), None, None, 0, apply=True)
+    assert link.is_symlink()
+    assert source.read_bytes() == b"mp4"
+
+
+def test_safe_replacement_helpers(tmp_path: Path) -> None:
+    a, b = tmp_path / "a.srt", tmp_path / "b.srt"
+    a.write_text("one")
+    identity = fix.regular_file(a)
+    fix.check_unchanged(a, identity)
+    a.write_text("changed")
+    with pytest.raises(RuntimeError, match="changed while it was processed"):
+        fix.check_unchanged(a, identity)
+    temp = fix.sibling_temp(a, ".tmp")
+    assert temp.parent == tmp_path
+    assert temp.name.startswith(".a.srt.")
+    assert temp.read_bytes() == b""
+    b.write_text("kept")
+    with pytest.raises(FileExistsError):
+        fix.link_no_clobber(a, b)
+    assert a.read_text() == "changed"
+    assert b.read_text() == "kept"
+    fix.link_no_clobber(temp, tmp_path / "c.srt")
+    assert not temp.exists()
+
+
 def ebml(element_id: int, payload: bytes) -> bytes:
     assert len(payload) < 127
     return element_id.to_bytes((element_id.bit_length() + 7) // 8, "big") + bytes([0x80 | len(payload)]) + payload

@@ -51,6 +51,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -79,6 +80,50 @@ def mkv(*args: str) -> str:
     if result.returncode > 1:
         raise RuntimeError(f"{args[0]} failed: {result.stdout.strip()} {result.stderr.strip()}")
     return result.stdout
+
+
+# --- safe file replacement ------------------------------------------------------
+# The media tree is written by Sonarr, Radarr, Bazarr, and qBittorrent while a
+# repair runs, and the dataset has no snapshots: every rewrite goes through a
+# unique temp file, refuses symlinks, and backs off if the source changed.
+
+FileIdentity = tuple[int, int, int, int]
+
+
+def file_identity(path: Path) -> FileIdentity:
+    stat = path.lstat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def regular_file(path: Path) -> FileIdentity:
+    """The identity of a regular file, refusing symlinks and anything else."""
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"{path}: not a regular file; left alone")
+    return file_identity(path)
+
+
+def check_unchanged(path: Path, identity: FileIdentity) -> None:
+    if file_identity(path) != identity:
+        raise RuntimeError(f"{path} changed while it was processed; left alone")
+
+
+def sibling_temp(path: Path, suffix: str) -> Path:
+    """A new, uniquely named empty file beside path, hidden so library scans skip it."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=suffix)
+    os.close(fd)
+    return Path(name)
+
+
+def copy_ownership(source: Path, target: Path) -> None:
+    stat = source.stat()
+    os.chown(target, stat.st_uid, stat.st_gid)
+    os.chmod(target, stat.st_mode & 0o7777)
+
+
+def link_no_clobber(source: Path, target: Path) -> None:
+    """Rename source to target, raising FileExistsError instead of replacing target."""
+    os.link(source, target)
+    source.unlink()
 
 
 # --- tracks -------------------------------------------------------------------
@@ -286,6 +331,7 @@ def remux_one(
     allow_warnings: bool = False,
 ) -> None:
     source = Path(audit.host_path(container_path(path)))
+    identity = regular_file(source)
     target = source.with_suffix(".mkv")
     if target != source and target.exists():
         raise RuntimeError(f"{target} already exists")
@@ -295,7 +341,7 @@ def remux_one(
     if not apply:
         print(f"would remux {plan}")
         return
-    tmp = source.with_suffix(".remux.tmp")
+    tmp = sibling_temp(source, ".remux.tmp")
     try:
         mkvmerge_strict("--quiet", "-o", str(tmp), *tags, str(source), allow_warnings=allow_warnings)
         if rate:
@@ -305,13 +351,16 @@ def remux_one(
         problem = remux_problem(probe_file(container_path(str(source))), new, packet_delta)
         if problem:
             raise RuntimeError(f"{source.name}: {problem}; source kept")
-        stat = source.stat()
-        os.chown(tmp, stat.st_uid, stat.st_gid)
-        os.chmod(tmp, stat.st_mode & 0o7777)
-        os.replace(tmp, target)
+        check_unchanged(source, identity)
+        copy_ownership(source, tmp)
+        if target == source:
+            os.replace(tmp, target)
+        else:
+            link_no_clobber(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
     if target != source:
+        check_unchanged(source, identity)
         source.unlink()
         shutil.rmtree(source.with_suffix(".trickplay"), ignore_errors=True)
     print(f"remuxed {plan} ({new.video_packets} video packets)")
@@ -473,6 +522,7 @@ def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, app
 
     Raises UnicodeDecodeError when the bytes are not valid in `encoding`.
     """
+    identity = regular_file(path)
     text = path.read_bytes().decode(encoding)
     sample = next((line.strip() for line in text.splitlines() if not line.isascii()), "")
     if not apply:
@@ -480,14 +530,16 @@ def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, app
     backup = backup_root / rel
     backup.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, backup)
-    tmp = path.with_name(path.name + ".utf8.tmp")
-    # newline="" keeps the original line endings.
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    stat = path.stat()
-    os.chown(tmp, stat.st_uid, stat.st_gid)
-    os.chmod(tmp, stat.st_mode & 0o7777)
-    os.replace(tmp, path)
+    tmp = sibling_temp(path, ".utf8.tmp")
+    try:
+        # newline="" keeps the original line endings.
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        check_unchanged(path, identity)
+        copy_ownership(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return f"converted {rel} from {encoding}: {sample[:70]}"
 
 
@@ -519,12 +571,12 @@ def cmd_hi(args: argparse.Namespace) -> None:
     for rel, marked, total in found:
         source = root / rel
         target = source.with_name(hi_name(source.name))
-        if target.exists():
-            print(f"skipped {rel}: {target.name} exists")
+        if source.is_symlink() or target.exists():
+            print(f"skipped {rel}: {'a symlink' if source.is_symlink() else f'{target.name} exists'}")
             continue
         print(f"{'renamed' if args.apply else 'would rename'} {rel} -> {target.name} ({marked} of {total} cues)")
         if args.apply:
-            source.rename(target)
+            link_no_clobber(source, target)
     if found:
         print("then: media_fix rescan" if args.apply else "dry run: rerun with --apply to rename")
 
