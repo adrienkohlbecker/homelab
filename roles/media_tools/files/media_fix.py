@@ -1235,11 +1235,15 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
 # Subtitles: Always in English is the closest single setting to the household
 # rule (French with French audio, English otherwise): only French-audio items
 # miss it, and they carry no English subtitles (drop_english_subs).
+# Remembering a track picked by hand would pin it per item over these
+# settings, which Jellyfin offers no way to clear.
 PLAYBACK_SETTINGS = {
     "AudioLanguagePreference": "OriginalLanguage",
     "PlayDefaultAudioTrack": False,
     "SubtitleMode": "Always",
     "SubtitleLanguagePreference": "eng",
+    "RememberAudioSelections": False,
+    "RememberSubtitleSelections": False,
 }
 
 
@@ -1360,7 +1364,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     drop_english.add_argument("--allow-warnings", action="store_true", help="accept a remux mkvmerge warned about")
     drop_english.set_defaults(func=cmd_drop_english_subs)
 
-    users = sub.add_parser("users", help="set every Jellyfin user's audio and subtitle preferences")
+    users = sub.add_parser("users", help="set every Jellyfin user's audio and subtitle preferences, and stop remembering picks")
     users.set_defaults(func=cmd_users)
 
     metadata = sub.add_parser("metadata", help="refresh movies and series that lack an original language")
