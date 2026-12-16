@@ -118,14 +118,14 @@ gitlab_runner_archive:
 # Amazon CloudWatch agent baked into the AWS qemu-host AMI for host memory,
 # swap, and CPU metrics (packer/aws/files/cloudwatch_agent.json). Versioned
 # S3 paths; debs verified against the agent's GPG signing key
-# 937616F3450B7D806CBD9725D58167303B789C72 on 2026-09-18.
+# 937616F3450B7D806CBD9725D58167303B789C72 on 2026-12-16.
 cloudwatch_agent_deb:
   x86_64:
-    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/1.300072.0b1766/amazon-cloudwatch-agent.deb"
-    sha256: "05baeadca96c4bb8e43906ed09cf0bebd0f321ff6d41987bdc46ce681de0978d"
+    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/1.300075.0b2061/amazon-cloudwatch-agent.deb"
+    sha256: "7b22430a255ebdeae68398f83b1e36d10194c5dc8824526c0d4f26ce3b6ea696"
   aarch64:
-    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/arm64/1.300072.0b1766/amazon-cloudwatch-agent.deb"
-    sha256: "f84cbb6b193f80440f713ec3a2b2b6ed45a16f10d8f0fe38c01cbff9155cb3f9"
+    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/arm64/1.300075.0b2061/amazon-cloudwatch-agent.deb"
+    sha256: "05ab93819738c616baf7680693e56de0107225edb5371586b1b4d4d7042054db"
 
 # fleeting-plugin-aws: the instance executor's ASG plugin for nested-qemu AWS
 # runner hosts (roles/gitlab_runner aws_qemu runner, notes/
