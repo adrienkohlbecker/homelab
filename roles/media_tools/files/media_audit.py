@@ -146,6 +146,12 @@ ODD_FPS = """v.RealFrameRate is not null and not exists (
 # tags of bt2020 primaries, a bt2020nc matrix, and the matching transfer.
 # Anything else is DOVIInvalid and plays as plain HDR/SDR. The SQL case and
 # dv_expected_transfer() are the same table; a unit test keeps them in step.
+# Jellyfin treats a stream as Dolby Vision at all only when DV_ELIGIBLE holds:
+# a P5/7/8/10 record with RPU and base layer and a compat id of 0, 1, 2, 4 or
+# 6, or a Dolby Vision codec tag. Other records play as their base layer.
+DV_ELIGIBLE = """((v.DvProfile in (5, 7, 8, 10) and v.RpuPresentFlag = 1 and v.BlPresentFlag = 1
+                  and v.DvBlSignalCompatibilityId in (0, 1, 2, 4, 6))
+                 or lower(coalesce(v.CodecTag, '')) in ('dovi', 'dvh1', 'dvhe', 'dav1'))"""
 DV_EXPECTED_TRANSFER = """(case
   when v.DvProfile = 7 or (v.DvProfile in (8, 10) and v.DvBlSignalCompatibilityId = 1) then 'smpte2084'
   when v.DvProfile in (8, 10) and v.DvBlSignalCompatibilityId = 4 then 'arib-std-b67' end)"""
@@ -154,11 +160,12 @@ DV_BAD_COMPAT = """((v.DvProfile = 8 and coalesce(v.DvBlSignalCompatibilityId, -
 DV_BAD_TAGS = f"""({DV_EXPECTED_TRANSFER} is not null
   and (lower(coalesce(v.ColorTransfer, '')) != {DV_EXPECTED_TRANSFER}
        or lower(coalesce(v.ColorPrimaries, '')) != 'bt2020' or lower(coalesce(v.ColorSpace, '')) != 'bt2020nc'))"""
-DV_INVALID = f"({DV_BAD_COMPAT} or {DV_BAD_TAGS})"
+DV_INVALID = f"({DV_ELIGIBLE} and ({DV_BAD_COMPAT} or {DV_BAD_TAGS}))"
+DV_EL = f"({DV_ELIGIBLE} and v.DvProfile = 7)"
 HI10P = "(v.Codec = 'h264' and (v.BitDepth >= 10 or v.Profile like 'High 10%'))"
 # Video a typical hardware client cannot direct play: the stream transcodes,
 # and with it any audio HLS cannot carry. P7's enhancement layer counts too.
-VIDEO_TRANSCODE_RISK = f"({DV_INVALID} or v.DvProfile = 7 or {HI10P} or v.Codec not in ('h264', 'hevc', 'vp9'))"
+VIDEO_TRANSCODE_RISK = f"({DV_INVALID} or {DV_EL} or {HI10P} or v.Codec not in ('h264', 'hevc', 'vp9'))"
 
 
 def dv_expected_transfer(profile: int, compat: int | None) -> str | None:
@@ -181,8 +188,9 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
                || coalesce(nullif(v.ColorTransfer, ''), '?') || '/' || coalesce(nullif(v.ColorPrimaries, ''), '?')
                || '/' || coalesce(nullif(v.ColorSpace, ''), '?')
          from items i join v on v.ItemId = i.Id where {DV_INVALID} order by 1"""),
-    ("dv_el", "Dolby Vision P7 with an enhancement layer (most clients transcode it; media_fix redownload dv_el)",
-     """select i.Title || ' -- P7' from items i join v on v.ItemId = i.Id where v.DvProfile = 7 order by 1"""),
+    ("dv_el", "Dolby Vision P7 with an enhancement layer (most clients transcode it;"
+              " media_fix redownload --from-audit dv_el)",
+     f"""select i.Title || ' -- P7' from items i join v on v.ItemId = i.Id where {DV_EL} order by 1"""),
     ("video_codec", "Video codec other than H.264/HEVC/VP9 (AV1, MPEG-4 ASP, ... need a software decoder or a transcode)",
      """select v.Codec || coalesce(' ' || nullif(v.Profile, ''), '') || ': ' || count(*) || ' -- e.g. ' || min(i.Title)
         from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')

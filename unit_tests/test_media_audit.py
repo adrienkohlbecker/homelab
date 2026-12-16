@@ -18,7 +18,8 @@ create table BaseItems (Id text, Type text, Path text, Name text, Overview text,
   ProductionYear integer, IsVirtualItem integer default 0, OriginalLanguage text);
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
-  AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
+  AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer,
+  RpuPresentFlag integer, BlPresentFlag integer, CodecTag text, Language text,
   IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, IsOriginal integer default 0, Title text,
   IsHearingImpaired integer default 0, Path text);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
@@ -29,6 +30,7 @@ create table Users (Id text, Username text, AudioLanguagePreference text default
 create table UserData (ItemId text, UserId text, CustomDataKey text, AudioStreamIndex integer,
   SubtitleStreamIndex integer, LastPlayedDate text);
 """
+DV = {"RpuPresentFlag": 1, "BlPresentFlag": 1}
 MOVIE, EPISODE = "MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode"
 
 
@@ -61,7 +63,8 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_item(db, "Clean")
         add_stream(
             db, "Clean", 0, 1, "hevc", RealFrameRate=23.976, AverageFrameRate=23.976, DvProfile=8,
-            DvBlSignalCompatibilityId=1, ColorTransfer="smpte2084", ColorPrimaries="bt2020", ColorSpace="bt2020nc",
+            DvBlSignalCompatibilityId=1, **DV, ColorTransfer="smpte2084", ColorPrimaries="bt2020",
+            ColorSpace="bt2020nc",
         )  # fmt: skip
         add_stream(db, "Clean", 4, 0, "truehd", Language="eng", Profile="Dolby TrueHD + Dolby Atmos")
         add_stream(db, "Clean", 1, 0, "eac3", Language="eng", IsDefault=1)
@@ -71,7 +74,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "Clean", 6, 2, "subrip", Language="eng", Title="Songs lyrics only SDH")
 
         add_item(db, "Patched", Name="Dovi")
-        add_stream(db, "Patched", 0, 1, "hevc", RealFrameRate=24.0, DvProfile=8, DvBlSignalCompatibilityId=6)
+        add_stream(db, "Patched", 0, 1, "hevc", RealFrameRate=24.0, DvProfile=8, DvBlSignalCompatibilityId=6, **DV)
         add_stream(db, "Patched", 1, 0, "truehd", Language="eng", IsDefault=1)
         add_stream(
             db, "Patched", 2, 2, "PGSSUB", Language="eng", Title="English (SDH)", IsDefault=1, IsHearingImpaired=1
@@ -139,17 +142,24 @@ def test_dolby_vision_checks_follow_jellyfin_validity(tmp_path: Path) -> None:
             },
             "P8 HLG tagged PQ": {"DvProfile": 8, "DvBlSignalCompatibilityId": 4, **HDR10_TAGS},
             "P10 compat 6": {"DvProfile": 10, "DvBlSignalCompatibilityId": 6, **HDR10_TAGS},
-            "P7": {"DvProfile": 7, **HDR10_TAGS},
+            "P7": {"DvProfile": 7, "DvBlSignalCompatibilityId": 6, **HDR10_TAGS},
+            # Not Dolby Vision to Jellyfin: these play as their base layer.
+            "P8 compat 3": {"DvProfile": 8, "DvBlSignalCompatibilityId": 3, **HDR10_TAGS},
+            "P8 no RPU": {"DvProfile": 8, "DvBlSignalCompatibilityId": 6, **HDR10_TAGS, "RpuPresentFlag": 0},
+            "P7 no base layer": {"DvProfile": 7, "DvBlSignalCompatibilityId": 6, **HDR10_TAGS, "BlPresentFlag": 0},
+            # A Dolby Vision codec tag makes it one whatever the record says.
+            "P8 compat 3 dvh1": {"DvProfile": 8, "DvBlSignalCompatibilityId": 3, **HDR10_TAGS, "CodecTag": "dvh1"},
         }  # fmt: skip
         for name, fields in cases.items():
             add_item(db, name)
-            add_stream(db, name, 0, 1, "hevc", **fields)
+            add_stream(db, name, 0, 1, "hevc", **(DV | fields))
             add_stream(db, name, 1, 0, "truehd", Language="eng", IsDefault=1)
     result = findings(audit.connect(str(path)))
     assert result["dv_invalid"] == [
         "P10 compat 6 -- P10 compat 6: compat id smpte2084/bt2020/bt2020nc",
         "P8 HDR10 bt709 -- P8 compat 1: colour tags smpte2084/bt709/bt2020nc",
         "P8 HLG tagged PQ -- P8 compat 4: colour tags smpte2084/bt2020/bt2020nc",
+        "P8 compat 3 dvh1 -- P8 compat 3: compat id smpte2084/bt2020/bt2020nc",
     ]
     assert result["dv_el"] == ["P7 -- P7"]
     assert result["truehd_at_risk"] == [
@@ -157,6 +167,7 @@ def test_dolby_vision_checks_follow_jellyfin_validity(tmp_path: Path) -> None:
         "P7 -- hevc P7, truehd",
         "P8 HDR10 bt709 -- hevc P8, truehd",
         "P8 HLG tagged PQ -- hevc P8, truehd",
+        "P8 compat 3 dvh1 -- hevc P8, truehd",
     ]
 
 
