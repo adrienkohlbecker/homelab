@@ -975,6 +975,32 @@ def test_remembered_full_subtitle_does_not_apply_under_only_forced() -> None:
     assert audit.jellyfin_tracks(item, user._replace(mode=NONE), (None, 1))[1] is None
 
 
+def test_playback_info_findings_report_where_jellyfin_disagrees_with_the_model() -> None:
+    audio = stream("audio", "eng")._replace(stream_index=1)
+    english = stream("sub", "eng")._replace(stream_index=2)
+    item = audit.PolicyItem("Show", "/media/TV/Show/e1.mkv", "eng", [audio, english], "i1")
+    other = item._replace(path="/media/TV/Show/e2.mkv", id="i2")
+    user = audit.UserSettings("a", ALWAYS, "eng", "OriginalLanguage", False, True, True)
+    replies = {
+        "i1": {"MediaSources": [{"Path": item.path, "DefaultAudioStreamIndex": 1, "DefaultSubtitleStreamIndex": -1}]},
+        # Another version's source is not this file's.
+        "i2": {"MediaSources": [{"Path": "/media/TV/Show/e2 - 4K.mkv", "DefaultSubtitleStreamIndex": -1}]},
+    }
+    calls = []
+
+    def fetch(item_id: str, user_id: str) -> dict[str, Any]:
+        calls.append((item_id, user_id))
+        return replies[item_id]
+
+    assert audit.playback_info_findings([(user, "u1")], [item, other], {}, fetch) == (
+        1,
+        ["[a] Show: Jellyfin plays subtitle none, modelled eng embedded x1"],
+    )
+    assert calls == [("i1", "u1"), ("i2", "u1")]
+    # A remembered "off" is part of the model: no difference left.
+    assert audit.playback_info_findings([(user, "u1")], [item], {("a", "i1"): (None, -1)}, fetch) == (1, [])
+
+
 def episode(season: int, number: int, title: str, runtime: int = 22) -> dict[str, Any]:
     return {"seasonNumber": season, "episodeNumber": number, "title": title, "runtime": runtime}
 

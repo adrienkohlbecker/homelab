@@ -836,6 +836,63 @@ def remembered_findings(
     ]
 
 
+def stream_at(item: PolicyItem, kind: int, index: int | None) -> Stream | None:
+    return next((s for s in item.streams if s.kind == kind and s.stream_index == index), None)
+
+
+def playback_info_findings(
+    users: list[tuple[UserSettings, str]],
+    items: list[PolicyItem],
+    remembered: dict[tuple[str, str], Remembered],
+    fetch: Callable[[str, str], dict[str, Any]],
+) -> tuple[int, list[str]]:
+    """How many (user, item) pairs were compared, and where Jellyfin's own pick disagrees with the audit's model.
+
+    The disagreements are counted per user, show, and difference.
+
+    users pairs each user's settings with their Jellyfin id; fetch(item id,
+    user id) returns GET /Items/{id}/PlaybackInfo, whose media source for the
+    item's file carries the default audio and subtitle indexes Jellyfin
+    starts playback with (subtitle -1: off). A difference means the model
+    behind subtitle_policy and remembered_choices is wrong for that case.
+    """
+    counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    compared = 0
+    for user, user_id in users:
+        for item in items:
+            info = fetch(item.id, user_id)
+            source = next((m for m in info.get("MediaSources") or [] if m.get("Path") == item.path), None)
+            if source is None:
+                continue
+            compared += 1
+            audio, subtitle = jellyfin_tracks(item, user, remembered.get((user.name, item.id), (None, None)))
+            played = (
+                stream_at(item, 0, source.get("DefaultAudioStreamIndex")),
+                stream_at(item, 2, source.get("DefaultSubtitleStreamIndex")),
+            )
+            differences = [
+                f"{kind} {describe_stream(jellyfin)}, modelled {describe_stream(model)}"
+                for kind, jellyfin, model in (("audio", played[0], audio), ("subtitle", played[1], subtitle))
+                if jellyfin != model
+            ]
+            if differences:
+                counts[(user.name, item.show, "; ".join(differences))] += 1
+    lines = [f"[{user}] {show}: Jellyfin plays {diff} x{n}" for (user, show, diff), n in sorted(counts.items())]
+    return compared, lines
+
+
+def playback_info_check(ctx: Context) -> list[str]:
+    ids = dict(ctx.conn.execute("select Username, Id from Users"))
+    users = [(user, ids[user.name].replace("-", "")) for user in ctx.users]
+
+    def fetch(item_id: str, user_id: str) -> dict[str, Any]:
+        return jellyfin_request(ctx.config, f"/Items/{item_id.replace('-', '')}/PlaybackInfo?userId={user_id}")
+
+    compared, lines = playback_info_findings(users, ctx.policy_items, remembered_selections(ctx.conn), fetch)
+    print(f"PlaybackInfo: compared {compared} of {len(users) * len(ctx.policy_items)} user and item pairs")
+    return lines
+
+
 # --- Bazarr -------------------------------------------------------------------
 
 BAZARR_CONFIG = "/mnt/services/bazarr/config/config.yaml"
@@ -2134,6 +2191,9 @@ CHECKS: list[Check] = [
     Check("remembered_choices", "A track a user picked by hand overrides their settings (Jellyfin remembers"
                                 " it per item while Remember audio/subtitle selections is on)",
           lambda ctx: remembered_findings(ctx.users, ctx.policy_items, remembered_selections(ctx.conn))),
+    Check("playback_info", "Track Jellyfin starts playback with differs from the audit's model of its selection"
+                           " (asks Jellyfin for every user and item; slow)",
+          playback_info_check, opt_in=True),
     Check("english_subs_french_audio", "English subtitles on items playing French audio"
                                        " (media_fix drop_english_subs)",
           lambda ctx: english_subs_french_audio_findings(ctx.policy_items)),
