@@ -24,6 +24,7 @@
   },
   "hideAvailable": false,
   "hideBlocklisted": false,
+  "hideRequested": false,
   "localLogin": false,
   "mediaServerLogin": true,
   "newPlexLogin": false,
@@ -41,7 +42,8 @@
   "partialRequestsEnabled": true,
   "enableSpecialEpisodes": false,
   "locale": "en",
-  "youtubeUrl": ""
+  "youtubeUrl": "",
+  "versionCheck": true
  },
 {# Keep Seerr's built-in disconnected shape. Omitting this schema-owned block
    makes the daemon add it back on startup and causes byte-level diff churn. #}
@@ -186,6 +188,7 @@
      "requireTls": {{ smtp_use_tls | bool | string | lower }},
      "allowSelfSigned": false,
      "senderName": "Seerr",
+     "usePublicLogo": false,
      "authUser": "{{ seerr_smtp_username }}",
      "authPass": "{{ seerr_smtp_password }}"
     }
@@ -197,7 +200,9 @@
     "options": {
      "webhookUrl": "",
      "webhookRoleId": "",
-     "enableMentions": true
+     "enableMentions": true,
+     "locale": "en",
+     "useUserLocale": true
     }
    },
    "slack": {
@@ -205,7 +210,8 @@
     "embedPoster": true,
     "types": 0,
     "options": {
-     "webhookUrl": ""
+     "webhookUrl": "",
+     "locale": "en"
     }
    },
    "telegram": {
@@ -259,7 +265,8 @@
     "options": {
      "url": "",
      "token": "",
-     "priority": 0
+     "priority": 0,
+     "locale": "en"
     }
    },
    "ntfy": {
@@ -269,7 +276,9 @@
     "options": {
      "url": "",
      "topic": "",
-     "priority": 3
+     "tags": "",
+     "priority": 3,
+     "locale": "en"
     }
    }
   }
