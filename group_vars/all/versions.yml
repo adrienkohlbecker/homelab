@@ -162,14 +162,14 @@ homeassistant_aioairctrl_wheel:
   version: "0.3.1+ak3"
 
 # lnav log viewer: static musl build, per-arch zip.
-lnav_version: "0.14.0"  # 2026-04-12
+lnav_version: "0.14.1"  # 2026-09-05
 lnav_artifacts:
   x86_64:
-    url: "https://github.com/tstack/lnav/releases/download/v0.14.0/lnav-0.14.0-linux-musl-x86_64.zip"
-    sha256: "9d146d1da2af005a77920afff5da96d2ae0771ee25450b0954b27de95e7f0f57"
+    url: "https://github.com/tstack/lnav/releases/download/v{{ lnav_version }}/lnav-{{ lnav_version }}-linux-musl-x86_64.zip"
+    sha256: "ec1750f0a6962eed6bb85ad4249457894f190e961277c56d69c47eecce9e705e"
   aarch64:
-    url: "https://github.com/tstack/lnav/releases/download/v0.14.0/lnav-0.14.0-linux-musl-arm64.zip"
-    sha256: "027e9f540567cd0e9ba00335ab9be0275a414b14608e10d49dc2d6a2633aa546"
+    url: "https://github.com/tstack/lnav/releases/download/v{{ lnav_version }}/lnav-{{ lnav_version }}-linux-musl-arm64.zip"
+    sha256: "e605ac855af193b5c7201e2fd94372febec931c5721b50fdf828b3e5af90c677"
 
 # The live MinIO dataset uses the legacy fs backend. Newer servers require a
 # data migration, plus console/OIDC and provisioning validation before upgrading.
