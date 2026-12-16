@@ -90,15 +90,16 @@ fan2go_tui_artifacts:
     url: "https://github.com/markusressel/fan2go-tui/releases/download/{{ fan2go_tui_version }}/fan2go-tui-linux-arm64"
     sha256: "432ab5777d9ac426651170f9e7a2155145fdd2f7caf981112987a9141781c0fe"
 
-# Gitea: single static Go binary installed to /usr/local/bin.
-gitea_version: "1.26.1"  # 2026-04-24
+# Gitea: single static Go binary installed to /usr/local/bin. Major bumps
+# migrate the database one-way: snapshot rpool/services before applying one.
+gitea_version: "28.4.0"  # 2026-11-15
 gitea_release:
   x86_64:
     url: "{{ mirror_gitea_dl }}/gitea/{{ gitea_version }}/gitea-{{ gitea_version }}-linux-amd64"
-    sha256: "324ffd2cc85d567ecd821ad3e19de4abe1c7f94a082b382c1453d4ca7bcf2a7b"
+    sha256: "154e775bd6bb589fc14cd93a689d8fbc64090aaa3ec537f0e3af298b13c6d386"
   aarch64:
     url: "{{ mirror_gitea_dl }}/gitea/{{ gitea_version }}/gitea-{{ gitea_version }}-linux-arm64"
-    sha256: "0564b51b1823012b9b27a73613712810186fa2d0b5d90fdd1c27b5858df3ed0e"
+    sha256: "5f8aad6a9fdb115170afc6691cb7dcb5f492dea82c5224385622cff093f66dbb"
 
 # gitlab-runner: a single static Go executable installed straight into
 # /usr/local/bin (no apt repo, no container). Bumping = edit the version

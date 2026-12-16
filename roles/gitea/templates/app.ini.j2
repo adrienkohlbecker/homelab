@@ -4,13 +4,8 @@ WORK_PATH = /mnt/services/gitea
 [database]
 DB_TYPE = sqlite3
 SQLITE_JOURNAL_MODE = WAL
-# gitea default is 500ms; under concurrent web + cron + LFS load (the
-# cleanup_actions cron in particular) writers race on the WAL lock and
-# 500ms is short enough to surface as user-visible 500s.
-SQLITE_TIMEOUT = 10000
 
 [server]
-DOMAIN = gitea.{{ inventory_hostname }}.{{ domain }}
 HTTP_ADDR = 127.0.0.1
 HTTP_PORT = {{ service_ports.gitea }}
 ROOT_URL = https://gitea.{{ inventory_hostname }}.{{ domain }}/
