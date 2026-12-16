@@ -138,6 +138,26 @@ def link_no_clobber(source: Path, target: Path) -> None:
 # --- tracks -------------------------------------------------------------------
 
 
+def track_language(track: dict[str, Any]) -> str:
+    """A track's language from `mkvmerge -J` output, as ISO 639-2/B ("und" when untagged).
+
+    The BCP 47 tag (language_ietf) wins over the legacy one when both are
+    set, as Matroska (RFC 9559) requires.
+    """
+    props = track["properties"]
+    ietf = (props.get("language_ietf") or "").partition("-")[0]
+    if ietf and ietf.lower() != "und":
+        return audit.jellyfin_language(ietf) or "und"
+    return audit.normalise_language(props.get("language"))
+
+
+def conflicting_language(track: dict[str, Any]) -> bool:
+    """True when a track's legacy and BCP 47 language tags name different languages."""
+    props = track["properties"]
+    legacy = audit.normalise_language(props.get("language"))
+    return legacy not in audit.UNTAGGED and props.get("language_ietf") is not None and legacy != track_language(track)
+
+
 def plan_tracks(
     info: dict[str, Any], target: str | None, keep_subs: set[str], tag_single: bool
 ) -> tuple[dict[int, list[str]], list[str]]:
@@ -156,8 +176,7 @@ def plan_tracks(
         # Track number, not UID: some muxers omit TrackUID.
         edits.setdefault(track["properties"]["number"], []).append(f"{prop}={value}")
 
-    def lang(track: dict[str, Any]) -> str:
-        return audit.normalise_language(track["properties"].get("language"))
+    lang = track_language
 
     audio = [t for t in info["tracks"] if t["type"] == "audio"]
     defaults = [t for t in audio if t["properties"].get("default_track")]
@@ -302,7 +321,7 @@ def language_args(info: dict[str, Any], language: str) -> list[str]:
     """mkvmerge --language options tagging only the untagged tracks of `mkvmerge -J` output."""
     args = []
     for track in info["tracks"]:
-        if audit.normalise_language(track["properties"].get("language")) in audit.UNTAGGED:
+        if track_language(track) in audit.UNTAGGED:
             args += ["--language", f"{track['id']}:{language}"]
     return args
 
@@ -916,12 +935,19 @@ def assign_bazarr_profile(base: str, titles: list[BazarrTitle], profile: int) ->
 
 
 def english_track_ids(info: dict[str, Any]) -> list[int]:
-    """mkvmerge ids of the English subtitle tracks in `mkvmerge -J` output."""
-    return [
-        t["id"]
-        for t in info["tracks"]
-        if t["type"] == "subtitles" and audit.normalise_language(t["properties"].get("language")) == "eng"
-    ]
+    """mkvmerge ids of the English subtitle tracks in `mkvmerge -J` output.
+
+    Raises RuntimeError when a subtitle's language tags disagree: which one
+    a player believes is unknown, so the removal waits for a look by hand.
+    """
+    subtitles = [t for t in info["tracks"] if t["type"] == "subtitles"]
+    for t in subtitles:
+        if conflicting_language(t):
+            props = t["properties"]
+            raise RuntimeError(
+                f"subtitle track {t['id']} is tagged {props.get('language')} and {props.get('language_ietf')}"
+            )
+    return [t["id"] for t in subtitles if track_language(t) == "eng"]
 
 
 def archive_sidecar(path: Path, backup_root: Path, apply: bool) -> str:

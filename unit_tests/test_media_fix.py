@@ -613,6 +613,23 @@ def test_english_track_ids() -> None:
     assert fix.english_track_ids(info) == [2, 3]
 
 
+def test_track_language_prefers_the_bcp47_tag() -> None:
+    def sub(**props: str) -> dict[str, Any]:
+        return {"id": 1, "type": "subtitles", "properties": props}
+
+    assert fix.track_language(sub(language="und", language_ietf="fr-CA")) == "fre"
+    assert fix.track_language(sub(language="fre", language_ietf="und")) == "fre"
+    assert fix.track_language(sub(language="ger")) == "ger"
+    assert fix.track_language(sub()) == "und"
+    assert not fix.conflicting_language(sub(language="fre", language_ietf="fr-FR"))
+    assert not fix.conflicting_language(sub(language="und", language_ietf="en"))
+    # Removal and retagging follow the BCP 47 tag, and stop when the two disagree.
+    assert fix.language_args({"tracks": [sub(language="und", language_ietf="fr-CA")]}, "eng") == []
+    assert fix.english_track_ids({"tracks": [sub(language="und", language_ietf="en-US")]}) == [1]
+    with pytest.raises(RuntimeError, match="tagged eng and fr-CA"):
+        fix.english_track_ids({"tracks": [sub(language="eng", language_ietf="fr-CA")]})
+
+
 @pytest.fixture
 def french_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A French series item with an English sidecar and embedded English track, behind fake Bazarr and mkvmerge."""
