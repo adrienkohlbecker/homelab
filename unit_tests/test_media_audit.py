@@ -1113,3 +1113,20 @@ def test_bazarr_profile_findings_compare_profiles_with_played_audio() -> None:
         "Stale: plays French, on profile English French (media_fix drop_english_subs)",
         "Unset: plays French, on profile no profile (media_fix drop_english_subs)",
     ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--decode-full"], ["--decode-only"], ["--decode-only", "--decode-minutes", "5", "--only", "hi10p"],
+        ["--measure-fps", "--skip", "fps_measured"], ["--measure-fps", "--only", "hi10p"],
+    ],
+)  # fmt: skip
+def test_parse_args_refuses_flags_that_would_do_nothing(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        audit.parse_args(argv)
+
+
+def test_parse_args_accepts_flags_that_act() -> None:
+    assert audit.parse_args(["--decode-only", "--decode-minutes", "5", "--decode-full"]).decode_full
+    assert audit.parse_args(["--measure-fps", "--only", "fps_measured,hi10p"]).measure_fps

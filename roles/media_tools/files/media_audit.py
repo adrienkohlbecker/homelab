@@ -2355,7 +2355,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--decode-full", action="store_true", help="decode whole files instead of their end (hours per file)"
     )
     parser.add_argument("--decode-only", action="store_true", help="run only the decode check, without the report")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    # Flags that would otherwise do nothing, silently.
+    if (args.decode_full or args.decode_only) and args.decode_minutes <= 0:
+        parser.error("--decode-full and --decode-only need --decode-minutes N")
+    if args.decode_only and (args.only or args.skip or args.measure_fps):
+        parser.error("--decode-only runs no report: drop --only, --skip, and --measure-fps")
+    if args.measure_fps and ("fps_measured" in args.skip or (args.only and "fps_measured" not in args.only)):
+        parser.error("--measure-fps reports in fps_measured, which --only or --skip leaves out")
+    return args
 
 
 def main() -> int:
