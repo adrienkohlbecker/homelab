@@ -9,7 +9,9 @@ It reads:
 - the Sonarr and Radarr APIs (keys read from their config.xml in-process,
   never printed) for each title's original language and the files they track;
 - the Jellyfin API for why active sessions transcode;
-- the media tree for mislabelled containers and stale trickplay folders;
+- the media tree for mislabelled containers, stale trickplay folders, and
+  sidecar subtitles that are not UTF-8 or read as hearing-impaired without
+  being named so;
 - the Jellyfin journal for HLS transcode jobs and playback clients.
 
 It never changes the library. The optional decode check (--decode-minutes)
@@ -39,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 JELLYFIN_DB = "/mnt/services/jellyfin/data/jellyfin.db"
-# Written by the media_tools role: Sonarr/Radarr/Jellyfin base URLs (from
+# Written by the media_tools role: Sonarr/Radarr/Jellyfin/Bazarr base URLs (from
 # service_ports) and the name of the Jellyfin API key to use.
 CONFIG = "/etc/media_audit.json"
 DECODE_CACHE = "/var/lib/media_audit/decode.json"
@@ -192,6 +194,11 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
     ("ass_subs", "Styled ASS/SSA subtitles (burn in on clients without libass)",
      """select i.Show || ': ' || count(distinct i.Id) from items i join s on s.ItemId = i.Id
         where lower(s.Codec) in ('ass', 'ssa') group by i.Show order by count(distinct i.Id) desc"""),
+    ("hi_unflagged_embedded", "Embedded subtitle titled SDH/HI/CC without the hearing-impaired flag"
+                              " (media_fix tracks sets it)",
+     """select i.Show || ': ' || s.Lang || ' "' || s.Title || '" x' || count(*) from items i join s on s.ItemId = i.Id
+        where s.IsExternal = 0 and coalesce(s.IsHearingImpaired, 0) = 0 and is_hi_track_title(s.Title)
+        group by i.Show, s.Lang, s.Title order by count(*) desc"""),
     ("never_probed", "No streams recorded (never probed, or unreadable)",
      """select i.Title || ' -- ' || i.Path from items i
         where not exists (select 1 from MediaStreamInfos m where m.ItemId = i.Id) order by 1"""),
@@ -233,8 +240,9 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
 
 
 def connect(path: str) -> sqlite3.Connection:
-    """Open the Jellyfin database read-only and create the audit's temp views."""
+    """Open the Jellyfin database read-only, with the audit's temp views and SQL functions."""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.create_function("is_hi_track_title", 1, is_hi_track_title, deterministic=True)
     conn.executescript(VIEWS)
     return conn
 
@@ -477,19 +485,98 @@ def is_utf8(data: bytes) -> bool:
     return True
 
 
-def non_utf8_subtitles(root: str) -> list[str]:
-    """Sidecar text subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
-    bad = []
+def sidecar_subtitles(root: str) -> Iterator[str]:
+    """Paths of the sidecar text subtitles under root."""
     for directory, subdirs, files in os.walk(root):
         subdirs[:] = [d for d in subdirs if not d.endswith(".trickplay")]
         for name in files:
             # ._ files are macOS AppleDouble metadata, not subtitles.
             if Path(name).suffix.lower() in TEXT_SUBTITLES and not name.startswith("._"):
-                path = os.path.join(directory, name)
-                with open(path, "rb") as f:
-                    if not is_utf8(f.read()):
-                        bad.append(os.path.relpath(path, root))
+                yield os.path.join(directory, name)
+
+
+def non_utf8_subtitles(root: str) -> list[str]:
+    """Sidecar text subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
+    bad = []
+    for path in sidecar_subtitles(root):
+        with open(path, "rb") as f:
+            if not is_utf8(f.read()):
+                bad.append(os.path.relpath(path, root))
     return sorted(bad)
+
+
+# --- Hearing-impaired subtitles ---------------------------------------------
+
+# A bracketed or parenthesised sound description with a word in it (a lone
+# "(♪)" is a lyric, not a description), or an upper-case speaker label opening
+# a line ("JEFF:", "- MAN 2:").
+HI_SOUND = re.compile(r"[\[(][^\])♪]*[A-Za-zÀ-ÿ]{2,}[^\])♪]*[\])]")
+HI_SPEAKER = re.compile(r"^(?:-\s*)?[A-ZÀ-Ý][A-ZÀ-Ý0-9 .'-]{1,24}:(?:\s|$)", re.MULTILINE)
+MARKUP = re.compile(r"<[^>]+>|\{[^}]*\}")
+# Measured on the library: HI files mark 4-21% of their cues, at least 15;
+# normal translations at most 13 cues (2.4%), an occasional "(rires)".
+HI_MIN_CUES, HI_MIN_SHARE = 15, 0.03
+# File name flags Jellyfin and Bazarr both read as hearing-impaired.
+HI_NAME_FLAGS = {"hi", "sdh", "cc"}
+HI_TRACK_TITLE = re.compile(r"(?i)\b(sdh|cc|hi|hearing|malentendants?)\b")
+# Lyric and forced tracks sometimes carry "SDH" in their title too.
+NOT_HI_TRACK_TITLE = re.compile(r"(?i)lyric|song|forced|foreign")
+
+
+def is_hi_track_title(title: str | None) -> bool:
+    """True for an embedded subtitle track titled as SDH/HI/CC (also an SQL function in connect)."""
+    return bool(title and HI_TRACK_TITLE.search(title) and not NOT_HI_TRACK_TITLE.search(title))
+
+
+def subtitle_cues(text: str, suffix: str) -> list[str]:
+    """Cue texts of an SRT/VTT or ASS/SSA subtitle, with markup removed."""
+    if suffix in (".ass", ".ssa"):
+        lines = (line.split(",", 9) for line in text.splitlines() if line.startswith("Dialogue:"))
+        cues = [fields[9].replace("\\N", "\n") for fields in lines if len(fields) == 10]
+    else:
+        cues = []
+        for block in re.split(r"\r?\n\s*\r?\n", text):
+            lines = block.strip().splitlines()
+            timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+            if timing is not None:
+                cues.append("\n".join(lines[timing + 1 :]))
+    return [MARKUP.sub("", cue) for cue in cues]
+
+
+def hi_cue_count(cues: list[str]) -> int:
+    return sum(1 for cue in cues if HI_SOUND.search(cue) or HI_SPEAKER.search(cue))
+
+
+def reads_as_hi(cues: list[str]) -> bool:
+    """True when enough cues carry sound descriptions or speaker labels for a hearing-impaired subtitle."""
+    marked = hi_cue_count(cues)
+    return marked >= HI_MIN_CUES and marked >= HI_MIN_SHARE * len(cues)
+
+
+def named_hi(name: str) -> bool:
+    """True when a sidecar's name flags it hearing-impaired: a.en.hi.srt, a.eng.sdh.srt.
+
+    Only the two tokens before the extension count, so a title word ("Hi.Score.en.srt") does not.
+    """
+    tokens = name.lower().split(".")[:-1]
+    return bool(HI_NAME_FLAGS & set(tokens[-2:]))
+
+
+def unflagged_hi_subtitles(root: str) -> list[tuple[str, int, int]]:
+    """Sidecar subtitles (relative to root) that read as hearing-impaired but are not named so.
+
+    Returns (path, marked cues, total cues). Jellyfin and Bazarr learn a
+    sidecar is HI only from its name, so these count as normal subtitles.
+    """
+    found = []
+    for path in sidecar_subtitles(root):
+        if named_hi(os.path.basename(path)):
+            continue
+        with open(path, "rb") as f:
+            cues = subtitle_cues(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower())
+        if reads_as_hi(cues):
+            found.append((os.path.relpath(path, root), hi_cue_count(cues), len(cues)))
+    return sorted(found)
 
 
 # --- Decode check -----------------------------------------------------------
@@ -717,6 +804,12 @@ def audit(args: argparse.Namespace) -> None:
         "subtitle_encoding",
         "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
         non_utf8_subtitles(HOST_MEDIA),
+        args.limit,
+    )
+    print_section(
+        "hi_sidecars",
+        "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
+        [f"{path} -- {marked} of {total} cues" for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA)],
         args.limit,
     )
     coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE))

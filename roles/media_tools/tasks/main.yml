@@ -4,9 +4,12 @@
 # media:audit`), and media_fix (header edits and remuxes, dry run by default).
 # A nightly timer decodes files incrementally so the audit can report
 # corrupt or truncated imports.
-- name: Install MKVToolNix
+# media_fix reads Bazarr's API key from its config.yaml.
+- name: Install MKVToolNix and PyYAML
   apt:
-    pkg: mkvtoolnix
+    pkg:
+      - mkvtoolnix
+      - python3-yaml
     install_recommends: false
     cache_valid_time: 3600
   become: true
@@ -72,6 +75,8 @@
       sonarr: "http://127.0.0.1:{{ service_ports.sonarr }}/api/v3"
       radarr: "http://127.0.0.1:{{ service_ports.radarr }}/api/v3"
       jellyfin: "http://127.0.0.1:{{ service_ports.jellyfin }}"
+      # localhost, not 127.0.0.1: Bazarr answers only the host names in its allowed_hosts.
+      bazarr: "http://localhost:{{ service_ports.bazarr }}/api"
       jellyfin_api_key: "{{ media_tools_jellyfin_api_key_name }}"
   become: true
   tags:

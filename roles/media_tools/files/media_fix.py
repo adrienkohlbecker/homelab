@@ -8,13 +8,20 @@ a remux checks every video packet survived before it replaces the source.
 
   tracks     default/forced flags: original-language audio default (from
              Sonarr/Radarr), no default or forced subtitles outside the kept
-             languages
+             languages; the hearing-impaired flag on subtitles titled SDH/HI/CC
   fps        set the Matroska video DefaultDuration (the frame rate players read)
   remux      repackage into Matroska (MP4, MPEG-TS, mislabelled files), optionally
              setting the frame rate and track language
   dovi       show or patch the Dolby Vision BL signal compatibility id
   subtitles  re-encode non-UTF-8 sidecar subtitles as UTF-8 (originals kept
              under /var/lib/media_audit/subtitle_backups)
+  hi         add the hi flag to sidecar subtitles that read as hearing-impaired
+             (a.en.srt -> a.en.hi.srt), so Jellyfin and Bazarr know
+  replace_hi ask Bazarr for a normal subtitle wherever a language has only
+             hearing-impaired ones (sidecar or embedded). The search is non-HI
+             only because Bazarr's profile lists a non-HI item for each language
+             before its HI fallback (notes: runbooks/bazarr_config.md). A normal
+             subtitle lands beside the HI one; nothing is deleted.
   trickplay  delete trickplay folders whose media file is gone
   redownload have Sonarr/Radarr replace what no repair fixes (Xvid, AVI,
              decode errors). It never deletes the current file: --apply runs
@@ -23,7 +30,7 @@ a remux checks every video packet survived before it replaces the source.
              upgrade later. Unmonitored items are skipped unless --monitor
              (unmonitoring may be deliberate); --grab instead
              picks the best release now, skipping titles matching --exclude.
-  rescan     ask Sonarr, Radarr, and Jellyfin to rescan after changes
+  rescan     ask Sonarr, Radarr, Jellyfin, and Bazarr to rescan after changes
 """
 
 import argparse
@@ -38,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 import media_audit as audit
+import yaml
 
 SECONDARY_AUDIO = audit.SECONDARY_AUDIO
 
@@ -121,6 +129,9 @@ def plan_tracks(
         if props.get("default_track") and (foreign or (audio_moved and sub_lang in audit.UNTAGGED)):
             set_prop(track, "flag-default", 0)
             notes.append(f"{sub_lang} subtitle not default")
+        if audit.is_hi_track_title(props.get("track_name")) and not props.get("flag_hearing_impaired"):
+            set_prop(track, "flag-hearing-impaired", 1)
+            notes.append(f"{sub_lang} subtitle flagged hearing-impaired")
     return edits, notes
 
 
@@ -399,6 +410,73 @@ def cmd_subtitles(args: argparse.Namespace) -> None:
         sys.exit(f"{failed} files need another --encoding")
 
 
+# --- hearing-impaired subtitles -------------------------------------------------
+
+BAZARR_CONFIG = "/mnt/services/bazarr/config/config.yaml"
+
+
+def hi_name(name: str) -> str:
+    """The sidecar name with an hi flag before the extension: a.en.srt -> a.en.hi.srt."""
+    stem, suffix = os.path.splitext(name)
+    return f"{stem}.hi{suffix}"
+
+
+def cmd_hi(args: argparse.Namespace) -> None:
+    root = Path(audit.HOST_MEDIA)
+    found = audit.unflagged_hi_subtitles(str(root))
+    for rel, marked, total in found:
+        source = root / rel
+        target = source.with_name(hi_name(source.name))
+        if target.exists():
+            print(f"skipped {rel}: {target.name} exists")
+            continue
+        print(f"{'renamed' if args.apply else 'would rename'} {rel} -> {target.name} ({marked} of {total} cues)")
+        if args.apply:
+            source.rename(target)
+    if found:
+        print("then: media_fix rescan" if args.apply else "dry run: rerun with --apply to rename")
+
+
+def bazarr_request(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+    """Call the Bazarr API, reading its key from config.yaml."""
+    with open(BAZARR_CONFIG) as config:
+        key = yaml.safe_load(config)["auth"]["apikey"]
+    return audit.http_json(base + path, {"X-API-KEY": key}, method, body)
+
+
+def hi_only_languages(subtitles: list[dict[str, Any]], languages: list[str]) -> list[str]:
+    """Languages (ISO 639-1, as Bazarr reports them) whose only non-forced subtitles are hearing-impaired."""
+    only = []
+    for language in languages:
+        present = [s for s in subtitles if s.get("code2") == language and not s.get("forced")]
+        if present and all(s.get("hi") for s in present):
+            only.append(language)
+    return only
+
+
+def cmd_replace_hi(args: argparse.Namespace) -> None:
+    base = audit.load_config()["bazarr"]
+    languages = args.languages.split(",")
+    searches: list[tuple[str, str, dict[str, Any]]] = []
+    for series in bazarr_request(base, "/series?start=0&length=-1")["data"]:
+        for episode in bazarr_request(base, f"/episodes?seriesid[]={series['sonarrSeriesId']}")["data"]:
+            for language in hi_only_languages(episode["subtitles"], languages):
+                label = f"{series['title']} S{episode['season']:02d}E{episode['episode']:02d}"
+                body = {"seriesid": series["sonarrSeriesId"], "episodeid": episode["sonarrEpisodeId"]}
+                searches.append((label, "/episodes/subtitles", body | {"language": language}))
+    for movie in bazarr_request(base, "/movies?start=0&length=-1")["data"]:
+        searches.extend(
+            (movie["title"], "/movies/subtitles", {"radarrid": movie["radarrId"], "language": language})
+            for language in hi_only_languages(movie["subtitles"], languages)
+        )
+    for label, path, body in searches:
+        print(f"{'searching' if args.apply else 'would search'} {body['language']} for {label}")
+        if args.apply:
+            bazarr_request(base, path, "PATCH", body | {"forced": "False", "hi": "False"})
+    print(f"{len(searches)} hearing-impaired-only subtitles"
+          + ("; searches queued in Bazarr" if args.apply else " (rerun with --apply to search)"))  # fmt: skip
+
+
 # --- trickplay / rescan -------------------------------------------------------
 
 
@@ -573,7 +651,9 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
     audit.arr_request("sonarr", config["sonarr"], "/command", "POST", {"name": "RescanSeries"})
     audit.arr_request("radarr", config["radarr"], "/command", "POST", {"name": "RescanMovie"})
     audit.jellyfin_request(config, "/Library/Refresh", "POST")
-    print("rescans queued in Sonarr, Radarr, and Jellyfin")
+    for task in ("series_full_scan_subtitles", "movies_full_scan_subtitles"):
+        bazarr_request(config["bazarr"], "/system/tasks", "POST", {"taskid": task})
+    print("rescans queued in Sonarr, Radarr, Jellyfin, and Bazarr")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -608,6 +688,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     subtitles.add_argument("--encoding", default="cp1252", help="source encoding (default: Windows Western)")
     subtitles.set_defaults(func=cmd_subtitles)
 
+    hi = sub.add_parser("hi", help="add the hi flag to sidecar subtitles that read as hearing-impaired")
+    hi.set_defaults(func=cmd_hi)
+
+    replace_hi = sub.add_parser("replace_hi", help="ask Bazarr for normal subtitles where only HI ones exist")
+    replace_hi.add_argument("--languages", default="en,fr", help="ISO 639-1 languages to check (Bazarr's codes)")
+    replace_hi.set_defaults(func=cmd_replace_hi)
+
     trickplay = sub.add_parser("trickplay", help="delete trickplay folders whose media file is gone")
     trickplay.set_defaults(func=cmd_trickplay)
 
@@ -627,10 +714,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     redownload.add_argument("--monitor", action="store_true", help="monitor unmonitored items instead of skipping them")
     redownload.set_defaults(func=cmd_redownload)
 
-    rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, and Jellyfin library rescans")
+    rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, Jellyfin, and Bazarr library rescans")
     rescan.set_defaults(func=cmd_rescan)
 
-    for command in (tracks, fps, remux, dovi, subtitles, trickplay, redownload):
+    for command in (tracks, fps, remux, dovi, subtitles, hi, replace_hi, trickplay, redownload):
         command.add_argument("--apply", action="store_true", help="make the changes (default: print the plan)")
     return parser.parse_args(argv)
 

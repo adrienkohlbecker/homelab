@@ -16,7 +16,8 @@ create table BaseItems (Id text, Type text, Path text, Name text, Overview text,
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
   AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
-  IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, Title text);
+  IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, Title text,
+  IsHearingImpaired integer default 0);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
 """
@@ -55,6 +56,8 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "Clean", 1, 0, "eac3", Language="eng", IsDefault=1)
         add_stream(db, "Clean", 2, 0, "ac3", Language="eng", Title="Commentary")
         add_stream(db, "Clean", 3, 2, "subrip", Language="fra", IsDefault=1)  # /T spelling of an allowed language
+        add_stream(db, "Clean", 5, 2, "subrip", Language="eng", Title="SDH", IsHearingImpaired=1)
+        add_stream(db, "Clean", 6, 2, "subrip", Language="eng", Title="Songs lyrics only SDH")
 
         add_item(db, "Patched", Name="Dovi")
         add_stream(db, "Patched", 0, 1, "hevc", RealFrameRate=24.0, DvProfile=8, DvBlSignalCompatibilityId=6)
@@ -74,6 +77,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "Dubbed", 1, 0, "ac3", Language="fre", IsDefault=1)
         add_stream(db, "Dubbed", 2, 0, "vorbis", Language="jpn")
         add_stream(db, "Dubbed", 3, 2, "PGSSUB", Language="chi", IsForced=1)
+        add_stream(db, "Dubbed", 4, 2, "subrip", Language="eng", Title="English [SDH]")
 
         add_item(db, "Unprobed")
         db.execute(
@@ -105,6 +109,7 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["image_subs_default"] == ["Dubbed: 1"]
     assert result["ass_subs"] == ["Anime: 3"]
     assert result["container"] == ["Dubbed: avi x1"]
+    assert result["hi_unflagged_embedded"] == ['Dubbed: eng "English [SDH]" x1']
     assert result["never_probed"] == ["Unprobed -- /media/Unprobed.mkv"]
     assert result["untitled_episodes"] == ["Anime: 1"]
     assert result["duplicate_episodes"] == ["Anime S1E1 x2"]
@@ -264,3 +269,66 @@ def test_non_utf8_subtitles_flags_legacy_encodings_only(tmp_path: Path) -> None:
     (show / "._e1.fr.srt").write_bytes(b"\x00\x05\x16\x07\xff")
     (show / "e1.trickplay" / "x.srt").write_bytes(b"\xff")
     assert audit.non_utf8_subtitles(str(tmp_path)) == ["TV/Show/e1.fr.srt"]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("SDH", True),
+        ("English (SDH)", True),
+        ("Français (malentendants)", True),
+        ("English CC", True),
+        ("English", False),
+        ("Songs lyrics only sdh", False),
+        ("Forced SDH", False),
+        ("Chinese", False),
+        (None, False),
+    ],
+)
+def test_is_hi_track_title(title: str | None, expected: bool) -> None:
+    assert audit.is_hi_track_title(title) is expected
+
+
+def srt(cues: list[str]) -> str:
+    return "".join(f"{n}\r\n00:00:{n:02d},000 --> 00:00:{n:02d},500\r\n{cue}\r\n\r\n" for n, cue in enumerate(cues, 1))
+
+
+def test_subtitle_cues_reads_srt_vtt_and_ass() -> None:
+    assert audit.subtitle_cues(srt(["<i>[Door slams]</i>", "Hi."]), ".srt") == ["[Door slams]", "Hi."]
+    vtt = "WEBVTT\n\nintro\n00:01.000 --> 00:02.000\n(Laughs)\n\n00:03.000 --> 00:04.000\nYes\n"
+    assert audit.subtitle_cues(vtt, ".vtt") == ["(Laughs)", "Yes"]
+    ass = "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}JEFF: Hey,\\Nyou\n"
+    assert audit.subtitle_cues(ass, ".ass") == ["JEFF: Hey,\nyou"]
+
+
+def test_reads_as_hi_needs_enough_marked_cues() -> None:
+    marked = ["[Gunfire]", "(Man) Another bag here.", "JEFF: Neil.", "- MAN 2: It's Fat Neil."] * 4
+    assert audit.reads_as_hi(marked + ["Line."] * 100)
+    # A normal translation with a few descriptions, or lyrics only, stays normal.
+    assert not audit.reads_as_hi(["(rires)"] * 13 + ["Ligne."] * 100)
+    assert not audit.reads_as_hi(["(♪)", "♪ la la la ♪", "Okay: fine."] * 20)
+    assert not audit.reads_as_hi(marked + ["Line."] * 1000)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a.en.hi.srt", True),
+        ("a.eng.sdh.srt", True),
+        ("a.en.cc.vtt", True),
+        ("a.en.srt", False),
+        ("Hi.Score.en.srt", False),
+    ],
+)
+def test_named_hi(name: str, expected: bool) -> None:
+    assert audit.named_hi(name) is expected
+
+
+def test_unflagged_hi_subtitles_skips_named_and_normal_files(tmp_path: Path) -> None:
+    show = tmp_path / "TV" / "Show"
+    show.mkdir(parents=True)
+    hi_text = srt(["[Door slams]"] * 20 + ["Hello."] * 80)
+    (show / "e1.en.srt").write_text("\ufeff" + hi_text, encoding="utf-8")
+    (show / "e1.en.sdh.srt").write_text(hi_text, encoding="utf-8")
+    (show / "e1.fr.srt").write_text(srt(["Bonjour."] * 100), encoding="utf-8")
+    assert audit.unflagged_hi_subtitles(str(tmp_path)) == [("TV/Show/e1.en.srt", 20, 100)]

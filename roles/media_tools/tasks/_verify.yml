@@ -15,7 +15,7 @@
     cmd: |
       set -euo pipefail
       mkvmerge --quiet -o /tmp/media_tools_verify.mkv /tmp/media_tools_verify.srt
-      mkvpropedit --quiet /tmp/media_tools_verify.mkv --edit track:s1 --set language=fre --set flag-default=0
+      mkvpropedit --quiet /tmp/media_tools_verify.mkv --edit track:s1 --set language=fre --set flag-default=0 --set flag-hearing-impaired=1
       mkvmerge -J /tmp/media_tools_verify.mkv
     executable: /bin/bash
   register: media_tools_verify_mkv
@@ -29,6 +29,8 @@
       - (media_tools_verify_mkv.stdout | from_json).container.type == 'Matroska'
       - (media_tools_verify_mkv.stdout | from_json).tracks[0].properties.language == 'fre'
       - not (media_tools_verify_mkv.stdout | from_json).tracks[0].properties.default_track
+      # media_fix tracks reads and writes the hearing-impaired flag under these names.
+      - (media_tools_verify_mkv.stdout | from_json).tracks[0].properties.flag_hearing_impaired
   tags:
     - media_tools
 

@@ -54,6 +54,20 @@ def test_plan_tracks_tags_a_lone_untagged_track_only_when_asked() -> None:
     assert notes == ["untagged audio -> eng"]
 
 
+def test_plan_tracks_flags_sdh_titled_subtitles_hearing_impaired() -> None:
+    edits, notes = plan(
+        [
+            track(1, "subtitles", "eng", track_name="English SDH"),
+            track(2, "subtitles", "eng", track_name="SDH", flag_hearing_impaired=True),
+            track(3, "subtitles", "eng", track_name="Songs lyrics only sdh"),
+            track(4, "subtitles", "eng"),
+        ],
+        None,
+    )
+    assert edits == {1: ["flag-hearing-impaired=1"]}
+    assert notes == ["eng subtitle flagged hearing-impaired"]
+
+
 def test_propedit_args_orders_tracks() -> None:
     assert fix.propedit_args("/m/a.mkv", {4: ["flag-default=1"], 2: ["flag-default=0", "language=eng"]}) == [
         "mkvpropedit", "--quiet", "/m/a.mkv",
@@ -181,3 +195,57 @@ def test_pick_releases_covers_episodes_and_accepts_upgrade_only_rejections() -> 
 def test_pick_releases_for_a_movie_takes_the_single_best() -> None:
     releases = [release("Film.2005.DivX-X", 999, []), release("Film.2005.1080p-Y", 1), release("Film.2005.720p-Z", 0)]
     assert fix.pick_releases(releases, None, fix.DEFAULT_EXCLUDE) == [releases[1]]
+
+
+def test_hi_name_flags_before_the_extension() -> None:
+    assert fix.hi_name("e1.en.srt") == "e1.en.hi.srt"
+    assert fix.hi_name("e1.eng.0.ass") == "e1.eng.0.hi.ass"
+
+
+def test_cmd_hi_renames_only_with_apply_and_never_overwrites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    show = tmp_path / "TV" / "Show"
+    show.mkdir(parents=True)
+    hi_text = "".join(f"{n}\n00:00:{n:02d},000 --> 00:00:{n:02d},500\n[Gunfire]\n\n" for n in range(1, 21))
+    for name in ("e1.en.srt", "e2.en.srt", "e2.en.hi.srt"):
+        (show / name).write_text(hi_text, encoding="utf-8")
+    monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
+    fix.cmd_hi(argparse.Namespace(apply=False))
+    assert sorted(p.name for p in show.iterdir()) == ["e1.en.srt", "e2.en.hi.srt", "e2.en.srt"]
+    fix.cmd_hi(argparse.Namespace(apply=True))
+    assert sorted(p.name for p in show.iterdir()) == ["e1.en.hi.srt", "e2.en.hi.srt", "e2.en.srt"]
+
+
+def sub(code2: str, hi: bool = False, forced: bool = False) -> dict[str, Any]:
+    return {"code2": code2, "hi": hi, "forced": forced}
+
+
+def test_hi_only_languages() -> None:
+    subtitles = [sub("en", hi=True), sub("fr", hi=True), sub("fr"), sub("de", hi=True), sub("en", forced=True)]
+    assert fix.hi_only_languages(subtitles, ["en", "fr", "it"]) == ["en"]
+
+
+def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = {
+        "/series?start=0&length=-1": {"data": [{"sonarrSeriesId": 7, "title": "Show"}]},
+        "/episodes?seriesid[]=7": {"data": [
+            {"sonarrEpisodeId": 70, "season": 1, "episode": 2, "subtitles": [sub("en", hi=True), sub("fr")]},
+            {"sonarrEpisodeId": 71, "season": 1, "episode": 3, "subtitles": [sub("en")]},
+        ]},
+        "/movies?start=0&length=-1": {"data": [{"radarrId": 9, "title": "Film", "subtitles": [sub("fr", hi=True)]}]},
+    }  # fmt: skip
+    calls: list[tuple[str, str, Any]] = []
+
+    def bazarr(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+        calls.append((path, method, body))
+        return replies.get(path)
+
+    monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "http://bazarr/api"})
+    monkeypatch.setattr(fix, "bazarr_request", bazarr)
+    fix.cmd_replace_hi(argparse.Namespace(languages="en,fr", apply=False))
+    assert [c for c in calls if c[1] != "GET"] == []
+    calls.clear()
+    fix.cmd_replace_hi(argparse.Namespace(languages="en,fr", apply=True))
+    assert [c for c in calls if c[1] != "GET"] == [
+        ("/episodes/subtitles", "PATCH", {"seriesid": 7, "episodeid": 70, "language": "en", "forced": "False", "hi": "False"}),
+        ("/movies/subtitles", "PATCH", {"radarrid": 9, "language": "fr", "forced": "False", "hi": "False"}),
+    ]  # fmt: skip
