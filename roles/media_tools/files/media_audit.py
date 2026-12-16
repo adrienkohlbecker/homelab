@@ -783,6 +783,28 @@ def subtitle_policy_findings(users: list[UserSettings], items: list[PolicyItem])
     return lines
 
 
+def settings_simulation(users: list[UserSettings], items: list[PolicyItem]) -> list[str]:
+    """How many items break the subtitle rule under each subtitle mode and language, fewest first.
+
+    Each pair runs with the household audio settings and no remembered
+    choice; "(current: ...)" marks the users already on it. Items whose
+    audio is untagged are left out, as in subtitle_policy.
+    """
+    current: dict[tuple[int, str], list[str]] = collections.defaultdict(list)
+    for user in users:
+        current[(user.mode, user.subtitle_language)].append(user.name)
+    scored = []
+    for mode, language in itertools.product(sorted(SUBTITLE_MODES), ("eng", "fre", "")):
+        user = UserSettings("", mode, language, "OriginalLanguage", False, False, False)
+        misses = sum(1 for item in items if subtitle_policy_problem(item, user))
+        names = current.get((mode, language))
+        scored.append((misses, f"{SUBTITLE_MODES[mode]} {language or 'any language'}", names))
+    return [
+        f"{label}: {misses} of {len(items)} items miss the rule" + (f" (current: {', '.join(names)})" if names else "")
+        for misses, label, names in sorted(scored, key=lambda entry: entry[:2])
+    ]
+
+
 Remembered = tuple[int | None, int | None]
 
 
@@ -2188,6 +2210,9 @@ CHECKS: list[Check] = [
     Check("subtitle_policy", "Subtitle a user's settings turn on is not French with French audio and English"
                              " otherwise, per [users: subtitle mode and language]",
           lambda ctx: subtitle_policy_findings(ctx.users, ctx.policy_items)),
+    Check("settings_simulation", "Items each subtitle mode and language would leave breaking the subtitle rule"
+                                 " (with original-language audio)",
+          lambda ctx: settings_simulation(ctx.users, ctx.policy_items), full=True),
     Check("remembered_choices", "A track a user picked by hand overrides their settings (Jellyfin remembers"
                                 " it per item while Remember audio/subtitle selections is on)",
           lambda ctx: remembered_findings(ctx.users, ctx.policy_items, remembered_selections(ctx.conn))),
@@ -2261,7 +2286,8 @@ CHECKS: list[Check] = [
 # Sections that describe the library rather than flag a problem: they print
 # when non-empty but do not count as findings in the summary.
 INFORMATIONAL = {
-    "hi10p", "ass_subs", "same_language_forced_subs", "playback_settings", "active_transcodes", "transcodes", "clients",
+    "hi10p", "ass_subs", "same_language_forced_subs", "playback_settings", "settings_simulation", "active_transcodes",
+    "transcodes", "clients",
 }  # fmt: skip
 
 

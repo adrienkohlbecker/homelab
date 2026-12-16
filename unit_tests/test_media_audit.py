@@ -975,6 +975,18 @@ def test_remembered_full_subtitle_does_not_apply_under_only_forced() -> None:
     assert audit.jellyfin_tracks(item, user._replace(mode=NONE), (None, 1))[1] is None
 
 
+def test_settings_simulation_scores_each_mode_and_language() -> None:
+    english = audit.PolicyItem("Show", "/e.mkv", "eng", [stream("audio", "eng"), stream("sub", "eng")])
+    french = audit.PolicyItem("Show", "/f.mkv", "fre", [stream("audio", "fre"), stream("sub", "fre")])
+    user = audit.UserSettings("a", ALWAYS, "eng", "OriginalLanguage", False, True, True)
+    lines = audit.settings_simulation([user], [english, french])
+    assert len(lines) == len(audit.SUBTITLE_MODES) * 3
+    # Always in any language turns on each item's only subtitle; English leaves French audio without one.
+    assert lines[0] == "Always any language: 0 of 2 items miss the rule"
+    assert "Always eng: 1 of 2 items miss the rule (current: a)" in lines
+    assert "None eng: 2 of 2 items miss the rule" in lines
+
+
 def test_playback_info_findings_report_where_jellyfin_disagrees_with_the_model() -> None:
     audio = stream("audio", "eng")._replace(stream_index=1)
     english = stream("sub", "eng")._replace(stream_index=2)
