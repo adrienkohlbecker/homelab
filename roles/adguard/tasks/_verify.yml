@@ -131,6 +131,16 @@
   delay: 2
   until: (adguard_verify_blocked.json | default({})).reason | default('') is match('Filtered')
 
+# The prod hagezi pro list blocks telemetry.sonatype.com, which Nexus
+# Community Edition must reach. The user-rule exception must match the host
+# so it wins over that block.
+- name: _verify | Nexus telemetry host matches the allowlist rule
+  uri:
+    url: http://127.0.0.1:{{ service_ports.adguard }}/control/filtering/check_host?name=nxrm.telemetry.sonatype.com
+    status_code: 200
+  register: adguard_verify_nexus_telemetry
+  failed_when: adguard_verify_nexus_telemetry.json.reason != 'NotFilteredWhiteList'
+
 # Real TLS handshake against the VIP publish (dig +tls skips CA
 # validation without +tls-ca, so the snakeoil fixture cert passes), and
 # the answer proves the dns.<domain> rewrite Private-DNS clients rely on.

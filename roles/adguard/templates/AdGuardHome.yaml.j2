@@ -165,6 +165,9 @@ user_rules:
   - '||internal^$dnsrewrite=NXDOMAIN'
   - '||test^$dnsrewrite=NXDOMAIN'
   - '||home.arpa^$dnsrewrite=NXDOMAIN'
+{# Nexus Community Edition must report telemetry from 3.97 and turns
+   read-only after 30 failed days; the hagezi pro list blocks the host. #}
+  - '@@||nxrm.telemetry.sonatype.com^'
 {# bunk answers on the LAN only while the topology places it at home. At another
    site it stays on its public tailnet record, like fox. This covers its
    subdomains and, unlike a rewrite, leaves other record types to the public zone:
