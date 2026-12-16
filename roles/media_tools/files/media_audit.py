@@ -1316,7 +1316,13 @@ TEXT_SUBTITLES = {".srt", ".ass", ".ssa", ".vtt"}
 
 
 def is_utf8(data: bytes) -> bool:
-    """True for UTF-8, with or without a BOM (the BOM is itself valid UTF-8)."""
+    """True for UTF-8, with or without a BOM (the BOM is itself valid UTF-8).
+
+    Text subtitles hold no NUL, which UTF-16 without a BOM is full of while
+    still decoding as UTF-8.
+    """
+    if b"\x00" in data:
+        return False
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
@@ -1333,8 +1339,9 @@ def sidecar_subtitles(videos: Iterable[str]) -> Iterator[tuple[str, str]]:
     """(sidecar, video) host paths of the text subtitles beside library videos.
 
     A sidecar belongs to the video whose file stem its name starts with
-    ("<stem>."), as Jellyfin matches them; the longest stem wins. Files
-    elsewhere under the media root (downloads, music) are not the library's.
+    ("<stem>.", ignoring case), as Jellyfin matches them; the longest stem
+    wins. Files elsewhere under the media root (downloads, music) are not
+    the library's.
     """
     by_directory: dict[str, list[str]] = {}
     for video in videos:
@@ -1348,18 +1355,24 @@ def sidecar_subtitles(videos: Iterable[str]) -> Iterator[tuple[str, str]]:
             # ._ files are macOS AppleDouble metadata, not subtitles.
             if Path(name).suffix.lower() not in TEXT_SUBTITLES or name.startswith("._"):
                 continue
-            owners = [video for video in members if name.startswith(Path(video).stem + ".")]
+            owners = [video for video in members if name.lower().startswith(Path(video).stem.lower() + ".")]
             if owners:
-                yield os.path.join(directory, name), max(owners, key=len)
+                yield os.path.join(directory, name), max(owners, key=lambda video: len(Path(video).stem))
 
 
-def non_utf8_subtitles(root: str, videos: Iterable[str]) -> list[str]:
-    """Library sidecar subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
+def sidecar_tokens(sidecar: str, video: str) -> list[str]:
+    """The lower-case tokens a sidecar's name adds to its video's stem: e1.fr.hi.srt -> ["fr", "hi"]."""
+    rest = Path(sidecar).name[len(Path(video).stem) + 1 :]
+    return rest.lower().split(".")[:-1]
+
+
+def non_utf8_subtitles(root: str, videos: Iterable[str]) -> list[tuple[str, str]]:
+    """Library sidecar subtitles that are not UTF-8, which clients show as mojibake: (path relative to root, video)."""
     bad = []
-    for path, _video in sidecar_subtitles(videos):
+    for path, video in sidecar_subtitles(videos):
         with open(path, "rb") as f:
             if not is_utf8(f.read()):
-                bad.append(os.path.relpath(path, root))
+                bad.append((os.path.relpath(path, root), video))
     return sorted(bad)
 
 
@@ -1934,7 +1947,7 @@ CHECKS: list[Check] = [
     Check("orphan_trickplay", "Trickplay folders whose media file is gone (media_fix trickplay removes them)",
           lambda ctx: orphan_trickplay(HOST_MEDIA)),
     Check("subtitle_encoding", "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
-          lambda ctx: non_utf8_subtitles(HOST_MEDIA, ctx.videos)),
+          lambda ctx: [rel for rel, _video in non_utf8_subtitles(HOST_MEDIA, ctx.videos)]),
     Check("hi_sidecars", "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
           lambda ctx: [f"{path} -- {marked} of {total} cues"
                        for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA, ctx.videos)]),

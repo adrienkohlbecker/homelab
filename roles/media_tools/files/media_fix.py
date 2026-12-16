@@ -661,19 +661,25 @@ BOMS = [
 CP1252_LANGUAGES = {"fr", "fre", "fra", "french", "en", "eng", "english"}
 
 
-def subtitle_encoding(data: bytes, name: str, explicit: str | None) -> str | None:
+def subtitle_encoding(data: bytes, tokens: list[str], explicit: str | None) -> str | None:
     """The encoding to read a non-UTF-8 sidecar with, or None when the operator must name one.
 
-    A UTF-16/32 byte order mark decides; then --encoding; then cp1252 for a
-    French or English sidecar (by the language tokens in its name).
+    data is the start of the file, tokens what its name adds to its video's
+    (audit.sidecar_tokens). A UTF-16/32 byte order mark decides; then NULs
+    in every other byte, UTF-16 without one; then --encoding; then cp1252
+    for a French or English sidecar.
     """
     bom = next((encoding for mark, encoding in BOMS if data.startswith(mark)), None)
     if bom:
         return bom
+    sample = data[: len(data) // 2 * 2]
+    if sample and sample[1::2].count(0) > len(sample) // 4:
+        return "utf-16-le"
+    if sample and sample[0::2].count(0) > len(sample) // 4:
+        return "utf-16-be"
     if explicit:
         return explicit
-    tokens = set(name.lower().split(".")[1:-1])
-    return "cp1252" if tokens & CP1252_LANGUAGES else None
+    return "cp1252" if set(tokens) & CP1252_LANGUAGES else None
 
 
 def versioned_backup(backup: Path) -> Path:
@@ -724,9 +730,11 @@ def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, app
 def cmd_subtitles(args: argparse.Namespace) -> None:
     root = audit.HOST_MEDIA
     failed = 0
-    for rel in audit.non_utf8_subtitles(root, audit.library_videos(audit.connect(audit.JELLYFIN_DB))):
+    for rel, video in audit.non_utf8_subtitles(root, audit.library_videos(audit.connect(audit.JELLYFIN_DB))):
         path = Path(root) / rel
-        encoding = subtitle_encoding(path.read_bytes()[:4], path.name, args.encoding)
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        encoding = subtitle_encoding(head, audit.sidecar_tokens(str(path), video), args.encoding)
         if not encoding:
             failed += 1
             print(f"skipped {rel}: not French or English by its name; pass --encoding")

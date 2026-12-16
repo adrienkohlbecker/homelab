@@ -398,15 +398,24 @@ def test_convert_subtitle_reencodes_and_keeps_a_backup(tmp_path: Path) -> None:
     [
         ("x".encode("utf-16"), "e1.de.srt", None, "utf-16"),
         ("x".encode("utf-32"), "e1.srt", "cp1252", "utf-32"),
+        ("1\r\nGarçon".encode("utf-16-le"), "e1.de.srt", None, "utf-16-le"),
+        ("1\r\nGarçon".encode("utf-16-be"), "e1.de.srt", "cp1252", "utf-16-be"),
         (b"\xe9t\xe9", "e1.fr.srt", None, "cp1252"),
         (b"\xe9t\xe9", "e1.eng.hi.srt", None, "cp1252"),
         (b"\xe9t\xe9", "e1.ru.srt", None, None),
-        (b"\xe9t\xe9", "Frasier.srt", None, None),
+        (b"\xe9t\xe9", "e1.srt", None, None),
         (b"\xe9t\xe9", "e1.ru.srt", "cp1251", "cp1251"),
     ],
 )
 def test_subtitle_encoding(data: bytes, name: str, explicit: str | None, expected: str | None) -> None:
-    assert fix.subtitle_encoding(data, name, explicit) == expected
+    assert fix.subtitle_encoding(data, audit.sidecar_tokens(name, "e1.mkv"), explicit) == expected
+
+
+def test_subtitle_encoding_reads_language_from_the_sidecar_suffix_only() -> None:
+    # A title word is not the subtitle's language.
+    video = "/media/Movies/The French Dispatch/The.French.Dispatch.mkv"
+    assert audit.sidecar_tokens("/x/The.French.Dispatch.ru.srt", video) == ["ru"]
+    assert fix.subtitle_encoding(b"\xe9", audit.sidecar_tokens("/x/The.French.Dispatch.ru.srt", video), None) is None
 
 
 def test_convert_subtitle_reads_utf16_and_versions_backups(tmp_path: Path) -> None:

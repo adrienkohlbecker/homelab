@@ -458,20 +458,26 @@ def test_non_utf8_subtitles_flags_legacy_encodings_only(tmp_path: Path) -> None:
     (show / "._e1.fr.srt").write_bytes(b"\x00\x05\x16\x07\xff")
     (show / "e1.trickplay" / "x.srt").write_bytes(b"\xff")
     (show / "e10.fr.srt").write_bytes(b"\xff")  # another episode, not in the library
+    (show / "e1.de.srt").write_bytes("Grüße".encode("utf-16-le"))  # UTF-16 without a BOM
     torrents = tmp_path / "Torrents" / "Show"
     torrents.mkdir(parents=True)
     (torrents / "e1.fr.srt").write_bytes(b"\xff")  # a download, not the library's
     videos = [str(show / "e1.mkv"), str(tmp_path / "Gone" / "e1.mkv")]
-    assert audit.non_utf8_subtitles(str(tmp_path), videos) == ["TV/Show/e1.fr.srt"]
+    assert audit.non_utf8_subtitles(str(tmp_path), videos) == [
+        ("TV/Show/e1.de.srt", videos[0]),
+        ("TV/Show/e1.fr.srt", videos[0]),
+    ]
 
 
 def test_sidecar_subtitles_match_the_longest_stem(tmp_path: Path) -> None:
-    for name in ("Film.en.srt", "Film.Extended.en.srt", "Filmography.en.srt", "Film.mkv", "Film.Extended.mkv"):
+    for name in ("Film.en.srt", "film.extended.EN.srt", "Filmography.en.srt", "Show.a.en.srt"):
         (tmp_path / name).touch()
-    videos = [str(tmp_path / "Film.mkv"), str(tmp_path / "Film.Extended.mkv")]
+    # Show.m2ts is as long a name as Show.a.ts, but its stem is shorter.
+    videos = [str(tmp_path / n) for n in ("Film.mkv", "Film.Extended.mkv", "Show.m2ts", "Show.a.ts")]
     assert [(Path(s).name, Path(v).name) for s, v in audit.sidecar_subtitles(videos)] == [
-        ("Film.Extended.en.srt", "Film.Extended.mkv"),
         ("Film.en.srt", "Film.mkv"),
+        ("Show.a.en.srt", "Show.a.ts"),
+        ("film.extended.EN.srt", "Film.Extended.mkv"),
     ]
 
 
