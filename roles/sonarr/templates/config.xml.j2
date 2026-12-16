@@ -15,4 +15,8 @@
   <AuthenticationRequired>Enabled</AuthenticationRequired>
   <SslCertPath></SslCertPath>
   <SslCertPassword></SslCertPassword>
+{# Sonarr persists both on startup. An empty AllowedHosts accepts any Host
+   header, which podman peers reaching sonarr.dns.podman rely on. #}
+  <AllowedHosts></AllowedHosts>
+  <TrustedNetworks></TrustedNetworks>
 </Config>
