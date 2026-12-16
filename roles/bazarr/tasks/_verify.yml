@@ -15,6 +15,24 @@
   register: _bazarr_http
   failed_when: (_bazarr_http.json.data | default({})) | length == 0
 
+# Bazarr's validators reset a value they reject, so read back what it runs with.
+- name: _verify | Bazarr syncs downloads with framerate fixing
+  uri:
+    url: http://localhost:{{ service_ports.bazarr }}/api/system/settings
+    headers:
+      X-API-KEY: "{{ bazarr_api_key }}"
+  register: _bazarr_settings
+  failed_when: >-
+    not _bazarr_settings.json.subsync.use_subsync
+    or _bazarr_settings.json.subsync.no_fix_framerate
+
+- name: _verify | Bazarr image can run ffsubsync
+  command: >-
+    podman exec bazarr sh -c
+    "command -v ffmpeg && cd /app/bazarr/bin && /lsiopy/bin/python -c 'import sys; sys.path[:0] = [\"libs\"]; import ffsubsync'"
+  become: true
+  changed_when: false
+
 - name: _verify | Bazarr answers its vhost name
   uri:
     url: http://localhost:{{ service_ports.bazarr }}/api/system/status

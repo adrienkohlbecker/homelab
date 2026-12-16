@@ -323,14 +323,16 @@ subsync:
   lapse_path: ''
   lapse_url: ''
   max_offset_seconds: 60
-  no_fix_framerate: true
+{# Sync every download; ffsubsync's quality gate keeps the original when an alignment looks implausible,
+   and framerate fixing corrects PAL-timed (25 fps) subtitles on 23.976 fps video. #}
+  no_fix_framerate: false
   quality_max_framerate_deviation: 0.1
   quality_max_offset_seconds: 30
   quality_min_score: 0.0
   subsync_movie_threshold: 70
   subsync_threshold: 90
   use_original_language: false
-  use_subsync: false
+  use_subsync: true
   use_subsync_movie_threshold: false
   use_subsync_threshold: false
 subtitlecat:
