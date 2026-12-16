@@ -1085,3 +1085,28 @@ def test_sonarr_episode_files_maps_files_to_episodes(monkeypatch: pytest.MonkeyP
     files, episodes = audit.sonarr_episode_files("http://sonarr")
     assert [(f.label, f.release, f.runtime) for f in files] == [("Show S02E01+S02E02", "Show.S02E01E02", 3723.0)]
     assert len(episodes["Show"]) == 3
+
+
+def test_bazarr_profile_findings_compare_profiles_with_played_audio() -> None:
+    def title(name: str, profile: int | None) -> Any:
+        return audit.BazarrTitle("/series", "seriesid", 1, name, f"/media/TV/{name}", profile)
+
+    def episode(show: str, n: int, audio: str) -> Any:
+        return audit.PolicyItem(
+            show, f"/media/TV/{show}/e{n}.mkv", audio, [audit.Stream(0, audio, False, False, False, False)]
+        )
+
+    profiles = {1: ("English French", {"en", "fr"}), 2: ("French", {"fr"})}
+    titles = [
+        title("Moved", 2), title("Stale", 1), title("Unset", None), title("Mixed", 2), title("English", 1),
+        title("Not in Jellyfin", 1),
+    ]  # fmt: skip
+    items = [
+        episode("Moved", 1, "fre"), episode("Stale", 1, "fre"), episode("Unset", 1, "fre"),
+        episode("Mixed", 1, "fre"), episode("Mixed", 2, "spa"), episode("English", 1, "eng"),
+    ]  # fmt: skip
+    assert audit.bazarr_profile_findings(titles, profiles, items) == [
+        "Mixed: on profile French, but 1 of 2 items do not play French",
+        "Stale: plays French, on profile English French (media_fix drop_english_subs)",
+        "Unset: plays French, on profile no profile (media_fix drop_english_subs)",
+    ]

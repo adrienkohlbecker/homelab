@@ -945,6 +945,38 @@ def french_titles(titles: list[BazarrTitle], items: list[PolicyItem]) -> tuple[l
     return french, notes
 
 
+def bazarr_profiles(base: str) -> dict[int, tuple[str, set[str]]]:
+    """Bazarr's language profiles: id -> (name, the languages it wants)."""
+    return {
+        profile["profileId"]: (profile["name"], {item["language"] for item in profile.get("items") or []})
+        for profile in bazarr_request(base, "/system/languages/profiles")
+    }
+
+
+def bazarr_profile_findings(
+    titles: list[BazarrTitle], profiles: dict[int, tuple[str, set[str]]], items: list[PolicyItem]
+) -> list[str]:
+    """Bazarr titles whose language profile disagrees with the audio their items play.
+
+    A title whose every item plays French belongs on a French-only profile,
+    or Bazarr fetches English again; a title on one whose items do not all
+    play French gets no English for those. Titles Jellyfin has no item of
+    are skipped.
+    """
+    lines = []
+    for title in titles:
+        plays = [plays_french(item) for item in items if title.covers(item.path)]
+        if not plays:
+            continue
+        name, languages = profiles.get(title.profile_id or -1, ("no profile", set()))
+        if all(plays) and languages != {"fr"}:
+            lines.append(f"{title.title}: plays French, on profile {name} (media_fix drop_english_subs)")
+        elif languages == {"fr"} and not all(plays):
+            lines.append(f"{title.title}: on profile {name}, but {plays.count(False)} of {len(plays)} items"
+                         " do not play French")  # fmt: skip
+    return sorted(lines)
+
+
 # --- Sonarr / Radarr --------------------------------------------------------
 
 
@@ -2043,6 +2075,11 @@ CHECKS: list[Check] = [
     Check("hi_only", "Languages whose only subtitles are hearing-impaired, including HI downloads Bazarr's"
                      " remove_HI saved under a normal name (media_fix replace_hi searches for normal ones)",
           lambda ctx: [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(ctx.config["bazarr"], BAZARR_LANGUAGES)]),
+    Check("bazarr_profile", "Bazarr language profile disagrees with the audio a title plays: French titles want"
+                            " a French-only profile, others English and French",
+          lambda ctx: bazarr_profile_findings(
+              bazarr_titles(ctx.config["bazarr"]), bazarr_profiles(ctx.config["bazarr"]), ctx.policy_items
+          )),
     Check("decode_errors", "Files ffmpeg could not decode cleanly (media_audit --decode-minutes N checks more)",
           decode_check),
     Check("active_transcodes", "Sessions transcoding now, with Jellyfin's reasons",
