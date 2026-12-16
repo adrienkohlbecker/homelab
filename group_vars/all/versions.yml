@@ -18,7 +18,7 @@
 
 # === Container images ========================================================
 
-adguard_image:       docker.io/adguard/adguardhome:v0.107.77  # 2026-06-02
+adguard_image:       docker.io/adguard/adguardhome:v1.0.2  # 2026-12-07
 authelia_image:      docker.io/authelia/authelia:4.39.28  # 2026-09-17
 bazarr_image:        docker.io/linuxserver/bazarr:1.6.3  # 2026-12-13
 

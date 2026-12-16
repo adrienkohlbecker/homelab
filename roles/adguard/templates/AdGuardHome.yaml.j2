@@ -1,8 +1,10 @@
 {% set adguard_podman_gateway = adguard_network_info.networks[0].subnets[0].gateway %}
+{#
+  AdGuard rewrites this file on startup, ordering each section's fields by
+  Go struct layout rather than declaration. Match that order, or every
+  converge re-templates and restarts DNS.
+#}
 http:
-  pprof:
-    port: 6060
-    enabled: false
   doh:
     routes:
       - GET /dns-query
@@ -10,6 +12,9 @@ http:
       - GET /dns-query/{ClientID}
       - POST /dns-query/{ClientID}
     insecure_enabled: false
+  pprof:
+    port: 6060
+    enabled: false
   address: 0.0.0.0:3000
   session_ttl: 30d
 {#
@@ -25,33 +30,20 @@ http_proxy: ""
 language: ""
 theme: auto
 dns:
+  edns_client_subnet:
+    custom_ip: ""
+    enabled: false
+    use_custom: false
+  pending_requests:
+    enabled: true
+  ipset_file: ""
+  upstream_dns_file: ""
+  upstream_mode: load_balance
   bind_hosts:
     - 0.0.0.0
-  port: 53
-  anonymize_client_ip: false
-{#
-  The upstream 20 rps default is too tight for a busy household client;
-  retain a per-client /32 budget.
-#}
-  ratelimit: 300
-  ratelimit_subnet_len_ipv4: 32
-  ratelimit_subnet_len_ipv6: 64
   ratelimit_whitelist: []
-  refuse_any: true
-  upstream_dns:
-    - https://cloudflare-dns.com/dns-query
-  upstream_dns_file: ""
-  bootstrap_dns:
-{% for resolver in bootstrap_dns_resolver %}
-    - {{ resolver ~ ':53' }}
-{% endfor %}
-  fallback_dns:
-    - https://dns.google/dns-query
-  upstream_mode: load_balance
-  fastest_timeout: 1s
-  allowed_clients: []
-  disallowed_clients: []
-  blocked_hosts: []
+  dns64_prefixes: []
+  private_networks: []
 {#
   The nginx loopback publish reaches the container from this network's
   gateway. Trust that address, not the bridge range, so containers cannot
@@ -61,19 +53,46 @@ dns:
     - 127.0.0.0/8
     - ::1/128
     - {{ adguard_podman_gateway }}/32
-  cache_enabled: true
-  cache_size: 4194304
-  cache_ttl_min: 0
-  cache_ttl_max: 0
+  allowed_clients: []
+  blocked_hosts: []
+  bogus_nxdomain: []
+  bootstrap_dns:
+{% for resolver in bootstrap_dns_resolver %}
+    - {{ resolver ~ ':53' }}
+{% endfor %}
+  disallowed_clients: []
+  fallback_dns:
+    - https://dns.google/dns-query
+  ipset: []
+  local_ptr_upstreams:
+    - {{ external_ips.udm ~ ':53' }}
+  upstream_dns:
+    - https://cloudflare-dns.com/dns-query
 {#
   During an upstream outage, serve cached names for at most 12h with a
   short answer TTL while refreshing them in the background.
 #}
-  cache_optimistic: true
   cache_optimistic_answer_ttl: 30s
   cache_optimistic_max_age: 12h
-  bogus_nxdomain: []
+  fastest_timeout: 1s
+  upstream_timeout: 10s
+  max_goroutines: 300
+  ratelimit_subnet_len_ipv4: 32
+  ratelimit_subnet_len_ipv6: 64
+  cache_ttl_max: 0
+  cache_ttl_min: 0
+  cache_size: 4194304
+{#
+  The upstream 20 rps default is too tight for a busy household client;
+  retain a per-client /32 budget (ratelimit_subnet_len_ipv4 above).
+#}
+  ratelimit: 300
+  port: 53
   aaaa_disabled: false
+  anonymize_client_ip: false
+  bootstrap_prefer_ipv6: false
+  cache_enabled: true
+  cache_optimistic: true
 {#
   Off: AdGuard's validator rejects some provably-insecure delegations that
   its own upstreams accept, returning SERVFAIL with nothing logged (the whole
@@ -82,31 +101,17 @@ dns:
   protection is retained; this layer only re-checked their AD flag.
 #}
   enable_dnssec: false
-  edns_client_subnet:
-    custom_ip: ""
-    enabled: false
-    use_custom: false
-  max_goroutines: 300
 {# DDR cannot authenticate this RFC1918 resolver without an IP SAN;
    DHCP DNR advertises the DoT endpoint instead. #}
   handle_ddr: false
-  ipset: []
-  ipset_file: ""
-  bootstrap_prefer_ipv6: false
-  upstream_timeout: 10s
-  private_networks: []
-  use_private_ptr_resolvers: true
-  local_ptr_upstreams:
-    - {{ external_ips.udm ~ ':53' }}
-  use_dns64: false
-  dns64_prefixes: []
+  hostsfile_enabled: false
+  refuse_any: true
   serve_http3: false
+  serve_plain_dns: true
+  use_dns64: false
 {# QUIC 0-RTT repeatedly failed on this path, so upstreams stay on HTTP/2. #}
   use_http3_upstreams: false
-  serve_plain_dns: true
-  hostsfile_enabled: false
-  pending_requests:
-    enabled: true
+  use_private_ptr_resolvers: true
 tls:
   enabled: true
   server_name: dns.{{ domain }}
@@ -129,8 +134,8 @@ querylog:
   interval: 30d
   size_memory: 1000
   enabled: false
-  ignored_enabled: false
   file_enabled: false
+  ignored_enabled: false
 statistics:
   dir_path: ""
 {# Exclude the once-per-second keepalived probe from statistics. #}
@@ -168,22 +173,22 @@ user_rules:
   - '||bunk.{{ domain }}^$dnstype=A,dnsrewrite=NOERROR;A;{{ external_ips.bunk }}'
 {% endif %}
 dhcp:
-  enabled: false
-  interface_name: ""
-  local_domain_name: lan
   dhcpv4:
     gateway_ip: ""
-    subnet_mask: ""
     range_start: ""
     range_end: ""
-    lease_duration: 86400
-    icmp_timeout_msec: 1000
+    subnet_mask: ""
     options: []
+    icmp_timeout_msec: 1000
+    lease_duration: 86400
   dhcpv6:
     range_start: ""
     lease_duration: 86400
     ra_slaac_only: false
     ra_allow_slaac: false
+  interface_name: ""
+  local_domain_name: lan
+  enabled: false
 filtering:
   blocking_ipv4: ""
   blocking_ipv6: ""
@@ -224,6 +229,7 @@ filtering:
       answer: {{ network.virtual_ips.dns }}
       enabled: true
   safe_fs_patterns: []
+  max_http_size: 256MB
   safebrowsing_cache_size: 1048576
   safesearch_cache_size: 1048576
   parental_cache_size: 1048576
@@ -237,22 +243,26 @@ filtering:
   protection_enabled: true
 clients:
   runtime_sources:
-{# Clients are private, so use UDM-backed rDNS without public WHOIS. #}
-    whois: false
     arp: true
-    rdns: true
     dhcp: true
     hosts: true
+    rdns: true
+{# Clients are private, so use UDM-backed rDNS without public WHOIS. #}
+    whois: false
 {#
-  Match AdGuard's clientObject field order and name sorting. Pin UIDs so
-  its startup rewrite cannot generate UUIDs and cause restart drift.
+  Match AdGuard's client field order and name sorting. Pin UIDs so its
+  startup rewrite cannot generate UUIDs and cause restart drift.
 #}
   persistent:
 {#
   netavark hairpin NAT collapses host and container queries onto the bridge
   gateway, so represent that shared source as one client.
 #}
-    - safe_search:
+    - blocked_services:
+        schedule:
+          time_zone: {{ system_timezone }}
+        ids: []
+      safe_search:
         enabled: false
         bing: true
         duckduckgo: true
@@ -261,36 +271,32 @@ clients:
         pixabay: true
         yandex: true
         youtube: true
-      blocked_services:
-        schedule:
-          time_zone: {{ system_timezone }}
-        ids: []
       name: {{ inventory_hostname }} (host + containers)
       ids:
         - {{ adguard_podman_gateway }}
       tags: []
       upstreams: []
       uid: 01970612-0000-7000-8000-000000000001
-      upstreams_cache_size: 0
-      upstreams_cache_enabled: false
-      use_global_settings: true
+      upstreams_cache_size: 0B
       filtering_enabled: false
-      parental_enabled: false
-      safebrowsing_enabled: false
-      use_global_blocked_services: true
       ignore_querylog: false
       ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: false
+      use_global_blocked_services: true
+      use_global_settings: true
 log:
-  enabled: true
   file: ""
+  max_age: 3
   max_backups: 0
   max_size: 100
-  max_age: 3
   compress: false
+  enabled: true
   local_time: false
   verbose: false
 os:
   group: ""
   user: ""
   rlimit_nofile: 0
-schema_version: 34
+schema_version: 35
