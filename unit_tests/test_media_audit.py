@@ -19,7 +19,7 @@ create table BaseItems (Id text, Type text, Path text, Name text, Overview text,
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
   AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
-  IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, Title text,
+  IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, IsOriginal integer default 0, Title text,
   IsHearingImpaired integer default 0);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
@@ -182,7 +182,6 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["audio_codec"] == ["vorbis: 1 items -- e.g. Dubbed"]
     assert result["foreign_subs"] == ["Dubbed: chi forced x1"]
     assert result["same_language_forced_subs"] == ["Dovi: eng x1", "Dubbed: fra x1"]
-    assert result["same_language_default_subs"] == ['Dovi -- eng PGSSUB "English (SDH)"']
     assert result["ass_subs"] == ["Anime: 3"]
     assert result["container"] == ["Dubbed: avi x1"]
     assert result["hi_unflagged_embedded"] == ['Dubbed: eng "English [SDH]" x1']
@@ -665,3 +664,74 @@ def test_load_accepted_fails_closed(tmp_path: Path, content: str, error: str) ->
     with pytest.raises(ValueError, match=error):
         audit.load_accepted(str(path), ["hi10p"])
     assert audit.load_accepted(str(tmp_path / "missing.json"), ["hi10p"]) == {}
+
+
+def stream(kind: str, language: str, *flags: str) -> Any:
+    return audit.Stream(
+        {"audio": 0, "sub": 2}[kind], language, "default" in flags, "forced" in flags, "external" in flags,
+        "original" in flags,
+    )  # fmt: skip
+
+
+def test_jellyfin_audio_prefers_the_original_language() -> None:
+    dub, original = stream("audio", "fre", "default"), stream("audio", "jpn")
+    assert audit.jellyfin_audio([dub, original], "jpn") is original
+    # Without the original language, the default track wins.
+    assert audit.jellyfin_audio([original, dub], "kor") is dub
+    # A track flagged original wins when it is in the original language, or the item has none.
+    flagged = stream("audio", "eng", "original")
+    assert audit.jellyfin_audio([dub, flagged], None) is flagged
+    assert audit.jellyfin_audio([dub, flagged], "jpn") is dub
+    assert audit.jellyfin_audio([], "eng") is None
+
+
+def test_jellyfin_default_subtitle_follows_default_mode() -> None:
+    eng_default = stream("sub", "eng", "default")
+    fre_sidecar, eng_sidecar = stream("sub", "fre", "external"), stream("sub", "eng", "external")
+    # Any sidecar beats an embedded default; among sidecars the user's language wins.
+    assert audit.jellyfin_default_subtitle([eng_default, fre_sidecar], {"eng"}) is fre_sidecar
+    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], {"eng"}) is eng_sidecar
+    assert audit.jellyfin_default_subtitle([fre_sidecar, eng_sidecar], set()) is fre_sidecar
+    # Embedded tracks need a default or forced flag.
+    forced, full = stream("sub", "eng", "forced"), stream("sub", "eng")
+    assert audit.jellyfin_default_subtitle([full, forced], {"eng"}) is forced
+    assert audit.jellyfin_default_subtitle([full], {"eng"}) is None
+
+
+@pytest.mark.parametrize(
+    ("streams", "expected"),
+    [
+        ([stream("audio", "eng"), stream("sub", "eng", "default")], None),
+        ([stream("audio", "eng"), stream("sub", "eng")], "eng audio plays none, wants eng"),
+        ([stream("audio", "jpn"), stream("sub", "fre", "external")], "jpn audio plays fre sidecar, wants eng (no full eng subtitle)"),
+        ([stream("audio", "fre"), stream("sub", "eng", "external"), stream("sub", "fre", "external")],
+         "fre audio plays eng sidecar, wants fre"),
+        ([stream("audio", "fre"), stream("sub", "fre", "external")], None),
+        ([stream("audio", "eng"), stream("sub", "eng", "default", "forced"), stream("sub", "eng")],
+         "eng audio plays eng embedded forced, wants eng"),
+        ([stream("audio", "und"), stream("sub", "eng")], None),
+    ],
+)  # fmt: skip
+def test_subtitle_policy_problem(streams: list[Any], expected: str | None) -> None:
+    assert audit.subtitle_policy_problem(streams, None, {"eng"}) == expected
+
+
+def test_subtitle_policy_findings_counts_per_show(tmp_path: Path) -> None:
+    path = tmp_path / "jellyfin.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        db.execute("insert into BaseItems (Id, Type, Name, OriginalLanguage) values ('s', 'Series', 'Bref', 'fr')")
+        for n in (1, 2):
+            add_item(db, f"e{n}", EPISODE, SeriesId="s", SeriesName="Bref", OriginalLanguage=None)
+            add_stream(db, f"e{n}", 0, 2, "subrip", Language="eng", IsExternal=1)
+            add_stream(db, f"e{n}", 1, 2, "subrip", Language="fra", IsExternal=1)
+            add_stream(db, f"e{n}", 2, 0, "aac", Language="eng", IsDefault=1)  # a dub, flagged default
+            add_stream(db, f"e{n}", 3, 0, "aac", Language="fre")
+        db.execute(
+            "insert into Users (Username, SubtitleMode, SubtitleLanguagePreference) values"
+            " ('a', 0, 'eng'), ('b', 0, 'eng'), ('c', 4, 'fre')"
+        )
+    assert audit.subtitle_policy_findings(audit.connect(str(path))) == [
+        "c: subtitle mode Smart, not Default; not checked",
+        "Bref: fre audio plays eng sidecar, wants fre x2",
+    ]
