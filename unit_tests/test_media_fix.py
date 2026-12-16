@@ -5,6 +5,7 @@ import codecs
 import json
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,12 @@ from conftest import load_repo_module
 
 audit = load_repo_module("roles/media_tools/files/media_audit.py", name="media_audit")
 fix = load_repo_module("roles/media_tools/files/media_fix.py", name="media_fix")
+
+
+@pytest.fixture(autouse=True)
+def media_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """media_fix edits only files under the media root: the test's own folder unless a test names another."""
+    monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
 
 
 def track(number: int, kind: str, language: str = "und", default: bool = False, **props: Any) -> dict[str, Any]:
@@ -80,7 +87,8 @@ def test_propedit_args_orders_tracks() -> None:
     ]  # fmt: skip
 
 
-def test_paths_and_rates() -> None:
+def test_paths_and_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(audit, "HOST_MEDIA", "/mnt/media/")
     assert fix.container_path("/mnt/media/TV/a.mkv") == "/media/TV/a.mkv"
     assert fix.container_path("/media/TV/a.mkv") == "/media/TV/a.mkv"
     assert fix.parse_rate("30000/1001") == (30000, 1001)
@@ -249,6 +257,49 @@ def test_safe_replacement_helpers(tmp_path: Path) -> None:
     assert b.read_text() == "kept"
     fix.link_no_clobber(temp, tmp_path / "c.srt")
     assert not temp.exists()
+
+
+def test_regular_file_stays_in_the_media_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    media, elsewhere = tmp_path / "media", tmp_path / "etc"
+    (media / "TV").mkdir(parents=True)
+    elsewhere.mkdir()
+    (elsewhere / "a.srt").write_text("x")
+    (media / "linked").symlink_to(elsewhere)
+    monkeypatch.setattr(audit, "HOST_MEDIA", f"{media}/")
+    for path in (media / "linked/a.srt", media / "TV/../../etc/a.srt"):
+        with pytest.raises(RuntimeError, match=r"through a symlink or \.\."):
+            fix.regular_file(path)
+    with pytest.raises(RuntimeError, match="outside"):
+        fix.regular_file(elsewhere / "a.srt")
+
+
+def test_versioned_backup_reserves_each_name(tmp_path: Path) -> None:
+    first, second = fix.versioned_backup(tmp_path / "TV/a.srt"), fix.versioned_backup(tmp_path / "TV/a.srt")
+    assert (first.name, second.name) == ("a.srt", "a.srt.1")
+    assert first.exists()
+    assert second.exists()
+    with pytest.raises(RuntimeError, match=r"\.\. in a backup path"):
+        fix.versioned_backup(tmp_path / "TV/../a.srt")
+
+
+def test_hold_lock_lets_one_run_apply(tmp_path: Path) -> None:
+    lock = tmp_path / "media_fix.lock"
+    fix.hold_lock(lock)
+    child = subprocess.run(
+        [sys.executable, "-c", "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_WRONLY);"
+         " fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)", str(lock)],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert "BlockingIOError" in child.stderr
+
+
+def test_note_hardlinks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    a = tmp_path / "a.mkv"
+    a.write_bytes(b"x")
+    fix.note_hardlinks(a)
+    (tmp_path / "seed.mkv").hardlink_to(a)
+    fix.note_hardlinks(a)
+    assert capsys.readouterr().out == "    note: a.mkv has 1 other hard link(s), which the edit changes too\n"
 
 
 def test_nearest_rate_refuses_an_ambiguous_measurement(monkeypatch: pytest.MonkeyPatch) -> None:

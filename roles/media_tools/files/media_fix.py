@@ -56,6 +56,8 @@ before it replaces the source.
 import argparse
 import codecs
 import collections
+import fcntl
+import itertools
 import json
 import os
 import shutil
@@ -101,8 +103,8 @@ def mkv(*args: str, allow_warnings: bool = True) -> str:
 
 
 # --- safe file replacement ------------------------------------------------------
-# The media tree is written by Sonarr, Radarr, Bazarr, and qBittorrent while a
-# repair runs, and the dataset has no snapshots: every rewrite goes through a
+# The media tree is written by Sonarr, Radarr, Bazarr, and Transmission while
+# a repair runs, and the dataset has no snapshots: every rewrite goes through a
 # unique temp file, refuses symlinks, and backs off if the source changed.
 
 FileIdentity = tuple[int, int, int, int]
@@ -114,10 +116,27 @@ def file_identity(path: Path) -> FileIdentity:
 
 
 def regular_file(path: Path) -> FileIdentity:
-    """The identity of a regular file, refusing symlinks and anything else."""
+    """The identity of a regular file in the media tree.
+
+    Refuses symlinks, a path through a symlinked folder or "..", and
+    anything outside the media root: this runs as root on paths that come
+    from Jellyfin's database and the arrs.
+    """
     if path.is_symlink() or not path.is_file():
         raise RuntimeError(f"{path}: not a regular file; left alone")
+    real = os.path.realpath(path)
+    if ".." in path.parts or real != os.path.abspath(path):
+        raise RuntimeError(f"{path}: reached through a symlink or ..; left alone")
+    if not real.startswith(os.path.realpath(audit.HOST_MEDIA) + os.sep):
+        raise RuntimeError(f"{path}: outside {audit.HOST_MEDIA}; left alone")
     return file_identity(path)
+
+
+def note_hardlinks(path: Path) -> None:
+    """Say when an in-place edit also changes other names of the file, such as a seeding torrent's."""
+    links = path.stat().st_nlink
+    if links > 1:
+        print(f"    note: {path.name} has {links - 1} other hard link(s), which the edit changes too")
 
 
 def check_unchanged(path: Path, identity: FileIdentity) -> None:
@@ -262,6 +281,8 @@ def cmd_tracks(args: argparse.Namespace) -> None:
         if edits:
             changed += 1
             if args.apply:
+                regular_file(Path(host))
+                note_hardlinks(Path(host))
                 mkv(*propedit_args(host, edits))
     print(f"{changed} files {'changed' if args.apply else 'to change (rerun with --apply)'}")
 
@@ -410,6 +431,8 @@ def cmd_fps(args: argparse.Namespace) -> None:
         ns = default_duration_ns(rate)
         print(f"{path}: video DefaultDuration -> {ns} ns ({rate[0]}/{rate[1]} fps)")
         if args.apply:
+            regular_file(Path(host))
+            note_hardlinks(Path(host))
             mkv("mkvpropedit", "--quiet", host, "--edit", "track:v1", "--set", f"default-duration={ns}")
 
 
@@ -612,7 +635,9 @@ def cmd_dovi(args: argparse.Namespace) -> None:
     if not args.apply:
         print(f"would patch byte {offset + 4}: {old:#04x} -> {new:#04x}")
         return
-    fd = os.open(path, os.O_RDWR)
+    regular_file(Path(path))
+    note_hardlinks(Path(path))
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
     try:
         if os.pread(fd, 1, offset + 4)[0] != old:
             sys.exit("byte changed under us; not patching")
@@ -652,12 +677,21 @@ def subtitle_encoding(data: bytes, name: str, explicit: str | None) -> str | Non
 
 
 def versioned_backup(backup: Path) -> Path:
-    """backup, or backup.1, backup.2, ... when earlier conversions already used the name."""
-    candidate, n = backup, 0
-    while candidate.exists():
-        n += 1
-        candidate = backup.with_name(f"{backup.name}.{n}")
-    return candidate
+    """Create backup, or backup.1, backup.2, ... when taken, as an empty file for the caller to fill.
+
+    Creating it (O_EXCL) reserves the name, so two runs never write the same backup.
+    """
+    if ".." in backup.parts:
+        raise RuntimeError(f"{backup}: .. in a backup path")
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    for n in itertools.count():
+        candidate = backup.with_name(f"{backup.name}.{n}") if n else backup
+        try:
+            os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            continue  # an earlier backup of the same file holds the name
+        return candidate
+    raise AssertionError("unreachable")
 
 
 def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, apply: bool) -> str:
@@ -673,9 +707,7 @@ def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, app
     sample = next((line.strip() for line in text.splitlines() if not line.isascii()), "")
     if not apply:
         return f"would convert {rel} from {encoding}: {sample[:70]}"
-    backup = versioned_backup(backup_root / rel)
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, backup)
+    shutil.copy2(path, versioned_backup(backup_root / rel))
     tmp = sibling_temp(path, ".utf8.tmp")
     try:
         # newline="" keeps the original line endings.
@@ -726,11 +758,17 @@ def cmd_hi(args: argparse.Namespace) -> None:
     for rel, marked, total in found:
         source = root / rel
         target = source.with_name(hi_name(source.name))
-        if source.is_symlink() or target.exists():
-            print(f"skipped {rel}: {'a symlink' if source.is_symlink() else f'{target.name} exists'}")
+        try:
+            identity = regular_file(source)
+        except RuntimeError as error:
+            print(f"skipped {error}")
+            continue
+        if target.exists():
+            print(f"skipped {rel}: {target.name} exists")
             continue
         print(f"{'renamed' if args.apply else 'would rename'} {rel} -> {target.name} ({marked} of {total} cues)")
         if args.apply:
+            check_unchanged(source, identity)
             link_no_clobber(source, target)
     if found:
         print("then: media_fix rescan" if args.apply else "dry run: rerun with --apply to rename")
@@ -981,7 +1019,6 @@ def archive_sidecar(path: Path, backup_root: Path, apply: bool) -> str:
         return f"would move {path.name} to {backup_root}"
     identity = regular_file(path)
     backup = versioned_backup(backup_root / rel)
-    backup.parent.mkdir(parents=True, exist_ok=True)
     # The backups live on another dataset: copy, then remove the source only if it did not change meanwhile.
     shutil.copy2(path, backup)
     check_unchanged(path, identity)
@@ -1030,7 +1067,6 @@ def track_backups(source: Path, info: dict[str, Any], ids: list[int]) -> list[tu
 def backup_tracks(source: Path, targets: list[tuple[int, Path]], identity: FileIdentity) -> list[Path]:
     """Extract tracks to their track_backups paths (versioned when taken); returns the files written."""
     targets = [(n, versioned_backup(path)) for n, path in targets]
-    targets[0][1].parent.mkdir(parents=True, exist_ok=True)
     mkv("mkvextract", str(source), "tracks", *(f"{n}:{path}" for n, path in targets), allow_warnings=False)
     check_unchanged(source, identity)
     return [path for _n, path in targets]
@@ -1305,10 +1341,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+LOCK = Path("/run/media_fix.lock")
+
+
+def hold_lock(path: Path) -> None:
+    """Exit unless this is the only media_fix --apply running; the lock lasts until the process exits."""
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("media_fix: another media_fix --apply is running")
+
+
 def main() -> int:
     args = parse_args(sys.argv[1:])
     if os.geteuid() != 0:
         sys.exit("media_fix: run as root (it edits media files and reads service API keys)")
+    if args.apply:
+        hold_lock(LOCK)
     args.func(args)
     return 0
 
