@@ -1418,7 +1418,7 @@ def decode_check(ctx: Context) -> list[str]:
 
 CHECKS: list[Check] = [
     *(Check(key, title, sql_check(query)) for key, title, query in SQL_CHECKS),
-    Check("playback_settings", "Jellyfin users' track selection (media_fix users sets the audio part)",
+    Check("playback_settings", "Jellyfin users' track selection (media_fix users sets them)",
           lambda ctx: playback_settings(ctx.conn), full=True),
     Check("subtitle_policy", "Subtitle a user's settings turn on is not French with French audio and English"
                              " otherwise, per [users: subtitle mode and language]",

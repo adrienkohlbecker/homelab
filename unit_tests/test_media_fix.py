@@ -482,9 +482,9 @@ def test_cmd_redownload_monitor_monitors_the_series_too(fake_sonarr: list[tuple[
     ]
 
 
-def test_cmd_users_sets_original_language_audio_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cmd_users_sets_playback_settings_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
     users = [
-        {"Id": "a", "Name": "Done", "Configuration": {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}},
+        {"Id": "a", "Name": "Done", "Configuration": fix.PLAYBACK_SETTINGS | {"EnableNextEpisodeAutoPlay": True}},
         {"Id": "b", "Name": "Legacy", "Configuration": {"AudioLanguagePreference": "eng", "PlayDefaultAudioTrack": True, "SubtitleMode": "Default"}},
     ]  # fmt: skip
     calls: list[tuple[str, str, Any]] = []
@@ -500,7 +500,8 @@ def test_cmd_users_sets_original_language_audio_only_with_apply(monkeypatch: pyt
     fix.cmd_users(argparse.Namespace(apply=True))
     assert [c for c in calls if c[1] != "GET"] == [
         ("/Users/b/Configuration", "POST",
-         {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False, "SubtitleMode": "Default"}),
+         {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False, "SubtitleMode": "Always",
+          "SubtitleLanguagePreference": "eng"}),
     ]  # fmt: skip
 
 

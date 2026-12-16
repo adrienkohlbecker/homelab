@@ -46,7 +46,8 @@ source.
              does not fetch English again), English sidecars move under
              /var/lib/media_audit/subtitle_backups, and embedded English
              tracks are remuxed out (verified like remux)
-  users      set every Jellyfin user to original-language audio
+  users      set every Jellyfin user to original-language audio and English
+             subtitles always on
   metadata   refresh movies and series Jellyfin has no original language for
 """
 
@@ -848,12 +849,6 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
     print("rescans queued in Sonarr, Radarr, Jellyfin, and Bazarr")
 
 
-# --- users / metadata ----------------------------------------------------------
-
-# Jellyfin 12's original-language audio: with PlayDefaultAudioTrack off, an
-# item whose OriginalLanguage is known plays that language's track even when
-# the file flags a dub as default, and an item without one falls back to the
-# default flag (MediaSourceManager.SetDefaultAudioStreamIndex).
 # --- drop_english_subs ----------------------------------------------------------
 
 
@@ -1006,7 +1001,21 @@ def cmd_drop_english_subs(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-ORIGINAL_AUDIO = {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}
+# --- users / metadata ----------------------------------------------------------
+
+# Jellyfin 12's original-language audio: with PlayDefaultAudioTrack off, an
+# item whose OriginalLanguage is known plays that language's track even when
+# the file flags a dub as default, and an item without one falls back to the
+# default flag (MediaSourceManager.SetDefaultAudioStreamIndex).
+# Subtitles: Always in English is the closest single setting to the household
+# rule (French with French audio, English otherwise): only French-audio items
+# miss it, and they carry no English subtitles (drop_english_subs).
+PLAYBACK_SETTINGS = {
+    "AudioLanguagePreference": "OriginalLanguage",
+    "PlayDefaultAudioTrack": False,
+    "SubtitleMode": "Always",
+    "SubtitleLanguagePreference": "eng",
+}
 
 
 def cmd_users(args: argparse.Namespace) -> None:
@@ -1014,13 +1023,13 @@ def cmd_users(args: argparse.Namespace) -> None:
     changed = 0
     for user in audit.jellyfin_request(config, "/Users"):
         current = user["Configuration"]
-        if all(current.get(key) == value for key, value in ORIGINAL_AUDIO.items()):
+        if all(current.get(key) == value for key, value in PLAYBACK_SETTINGS.items()):
             continue
         changed += 1
-        before = {key: current.get(key) for key in ORIGINAL_AUDIO}
-        print(f"{user['Name']}: {before} -> {ORIGINAL_AUDIO}")
+        before = {key: current.get(key) for key in PLAYBACK_SETTINGS}
+        print(f"{user['Name']}: {before} -> {PLAYBACK_SETTINGS}")
         if args.apply:
-            audit.jellyfin_request(config, f"/Users/{user['Id']}/Configuration", "POST", current | ORIGINAL_AUDIO)
+            audit.jellyfin_request(config, f"/Users/{user['Id']}/Configuration", "POST", current | PLAYBACK_SETTINGS)
     print(f"{changed} users {'changed' if args.apply else 'to change (rerun with --apply)'}")
 
 
@@ -1126,7 +1135,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     drop_english.add_argument("--allow-warnings", action="store_true", help="accept a remux mkvmerge warned about")
     drop_english.set_defaults(func=cmd_drop_english_subs)
 
-    users = sub.add_parser("users", help="set every Jellyfin user to original-language audio")
+    users = sub.add_parser("users", help="set every Jellyfin user's audio and subtitle preferences")
     users.set_defaults(func=cmd_users)
 
     metadata = sub.add_parser("metadata", help="refresh movies and series that lack an original language")
