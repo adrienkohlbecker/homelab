@@ -16,11 +16,12 @@ a remux checks every video packet survived before it replaces the source.
   subtitles  re-encode non-UTF-8 sidecar subtitles as UTF-8 (originals kept
              under /var/lib/media_audit/subtitle_backups)
   trickplay  delete trickplay folders whose media file is gone
-  redownload have Sonarr/Radarr replace what no repair fixes (Xvid, Hi10P,
-             AVI, decode errors). It never deletes the current file: --apply
-             monitors the item and runs the arr's own search, which grabs only
-             a better-scoring release, so without one the item stays in
-             Wanted > Cutoff Unmet for RSS to upgrade later; --grab instead
+  redownload have Sonarr/Radarr replace what no repair fixes (Xvid, AVI,
+             decode errors). It never deletes the current file: --apply runs
+             the arr's own search, which grabs only a better-scoring release,
+             so without one the item stays in Wanted > Cutoff Unmet for RSS to
+             upgrade later. Unmonitored items are skipped unless --monitor
+             (unmonitoring may be deliberate); --grab instead
              picks the best release now, skipping titles matching --exclude.
   rescan     ask Sonarr, Radarr, and Jellyfin to rescan after changes
 """
@@ -517,8 +518,15 @@ def cmd_redownload(args: argparse.Namespace) -> None:
               f"{file_summary(episodes[0]['file'])}" + ("" if all(e["monitored"] for e in episodes) else ", unmonitored"))  # fmt: skip
         if not args.apply:
             continue
-        ids = [e["id"] for e in episodes]
-        audit.arr_request("sonarr", sonarr, "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": True})
+        if args.monitor:
+            ids = [e["id"] for e in episodes]
+            audit.arr_request("sonarr", sonarr, "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": True})
+        else:
+            ids = [e["id"] for e in episodes if e["monitored"]]
+            numbers = sorted(e["episodeNumber"] for e in episodes if e["monitored"])
+            if not ids:
+                print("    unmonitored; skipped (--monitor to include)")
+                continue
         if args.grab:
             releases = audit.arr_get("sonarr", sonarr, f"/release?seriesId={series_id}&seasonNumber={season}")
             picks = pick_releases(releases, set(numbers), args.exclude)
@@ -537,7 +545,11 @@ def cmd_redownload(args: argparse.Namespace) -> None:
               + ("" if movie["monitored"] else ", unmonitored"))  # fmt: skip
         if not args.apply:
             continue
-        audit.arr_request("radarr", radarr, "/movie/editor", "PUT", {"movieIds": [movie["id"]], "monitored": True})
+        if args.monitor:
+            audit.arr_request("radarr", radarr, "/movie/editor", "PUT", {"movieIds": [movie["id"]], "monitored": True})
+        elif not movie["monitored"]:
+            print("    unmonitored; skipped (--monitor to include)")
+            continue
         if args.grab:
             releases = audit.arr_get("radarr", radarr, f"/release?movieId={movie['id']}")
             picks = pick_releases(releases, None, args.exclude)
@@ -612,6 +624,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--grab", action="store_true", help="search now and grab the best release even if it scores lower"
     )
     redownload.add_argument("--exclude", default=DEFAULT_EXCLUDE, help="regex of release titles --grab skips")
+    redownload.add_argument("--monitor", action="store_true", help="monitor unmonitored items instead of skipping them")
     redownload.set_defaults(func=cmd_redownload)
 
     rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, and Jellyfin library rescans")
