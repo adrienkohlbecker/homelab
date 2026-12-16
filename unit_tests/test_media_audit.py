@@ -686,6 +686,36 @@ def test_jellyfin_audio_prefers_the_original_language() -> None:
     assert audit.jellyfin_audio([], "eng") is None
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("fr", "fre"), ("cy", "wel"), ("nb", "nob"), ("EN", "eng"), ("eng", "eng"), ("fra", "fre"), ("cn", "cn"),
+     ("", None), (None, None)],
+)  # fmt: skip
+def test_jellyfin_language_resolves_like_normalize_language(code: str | None, expected: str | None) -> None:
+    assert audit.jellyfin_language(code) == expected
+
+
+def test_an_unknown_original_language_matches_no_track_instead_of_none() -> None:
+    # TMDB's "cn" names no language Jellyfin knows: the default flag decides,
+    # not a Chinese track, and not a flagged original in another language.
+    dub, chinese = stream("audio", "eng", "default"), stream("audio", "chi")
+    assert audit.jellyfin_audio([chinese, dub], audit.jellyfin_language("cn")) is dub
+    welsh, french_dub = stream("audio", "wel"), stream("audio", "fre", "default")
+    assert audit.jellyfin_audio([french_dub, welsh], audit.jellyfin_language("cy")) is welsh
+
+
+def test_policy_items_inherit_only_a_missing_original_language(tmp_path: Path) -> None:
+    path = tmp_path / "jellyfin.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        db.execute("insert into BaseItems (Id, Type, Name, OriginalLanguage) values ('s', 'Series', 'Show', 'cy')")
+        for item_id, language in (("e1", None), ("e2", ""), ("e3", "fr")):
+            add_item(db, item_id, EPISODE, SeriesId="s", SeriesName="Show", OriginalLanguage=language)
+            add_stream(db, item_id, 0, 0, "aac", Language="wel")
+    items = {item.path: item.original_language for item in audit.policy_items(audit.connect(str(path)))}
+    assert items == {"/media/e1.mkv": "wel", "/media/e2.mkv": None, "/media/e3.mkv": "fre"}
+
+
 DEFAULT, ALWAYS, ONLY_FORCED, NONE, SMART = range(5)
 
 

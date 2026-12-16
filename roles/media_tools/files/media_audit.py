@@ -81,16 +81,40 @@ LANGUAGE_CODES = {
     "Swedish": "swe", "Tagalog": "tgl", "Tamil": "tam", "Telugu": "tel", "Thai": "tha",
     "Turkish": "tur", "Ukrainian": "ukr", "Vietnamese": "vie",
 }  # fmt: skip
-# TMDB original_language codes (ISO 639-1, plus TMDB's "cn" for Cantonese),
-# which Jellyfin stores as OriginalLanguage, for the LANGUAGE_CODES languages.
-TMDB_LANGUAGE_CODES = {
-    "ar": "ara", "bn": "ben", "bg": "bul", "cn": "chi", "zh": "chi", "ca": "cat", "hr": "hrv", "cs": "cze",
-    "da": "dan", "nl": "dut", "en": "eng", "et": "est", "fi": "fin", "fr": "fre", "de": "ger", "el": "gre",
-    "he": "heb", "hi": "hin", "hu": "hun", "is": "ice", "id": "ind", "it": "ita", "ja": "jpn", "ko": "kor",
-    "lv": "lav", "lt": "lit", "ms": "may", "ml": "mal", "no": "nor", "nb": "nor", "fa": "per", "pl": "pol",
-    "pt": "por", "ro": "rum", "ru": "rus", "sr": "srp", "sk": "slo", "sl": "slv", "es": "spa", "sv": "swe",
-    "tl": "tgl", "ta": "tam", "te": "tel", "th": "tha", "tr": "tur", "uk": "ukr", "vi": "vie",
+# ISO 639-1 codes and their ISO 639-2/B code, as Jellyfin 12.4's iso6392.txt
+# lists them: its NormalizeLanguage resolves a TMDB original language (which
+# Jellyfin stores as OriginalLanguage) and a user's language preference
+# through that table before comparing them with track languages.
+ISO_639_1 = {
+    "aa": "aar", "ab": "abk", "af": "afr", "ak": "aka", "am": "amh", "ar": "ara", "an": "arg", "as": "asm",
+    "av": "ava", "ae": "ave", "ay": "aym", "az": "aze", "ba": "bak", "bm": "bam", "be": "bel", "bn": "ben",
+    "bh": "bih", "bi": "bis", "bo": "tib", "bs": "bos", "br": "bre", "bg": "bul", "ca": "cat", "cs": "cze",
+    "ch": "cha", "ce": "che", "cu": "chu", "cv": "chv", "kw": "cor", "co": "cos", "cr": "cre", "cy": "wel",
+    "da": "dan", "de": "ger", "dv": "div", "dz": "dzo", "el": "gre", "en": "eng", "eo": "epo", "et": "est",
+    "eu": "baq", "ee": "ewe", "fo": "fao", "fa": "per", "fj": "fij", "fi": "fin", "fr": "fre", "fy": "fry",
+    "ff": "ful", "gd": "gla", "ga": "gle", "gl": "glg", "gv": "glv", "gn": "grn", "gu": "guj", "ht": "hat",
+    "ha": "hau", "he": "heb", "hz": "her", "hi": "hin", "ho": "hmo", "hr": "hrv", "hu": "hun", "hy": "arm",
+    "ig": "ibo", "is": "ice", "io": "ido", "ii": "iii", "iu": "iku", "ie": "ile", "ia": "ina", "id": "ind",
+    "ik": "ipk", "it": "ita", "jv": "jav", "ja": "jpn", "kl": "kal", "kn": "kan", "ks": "kas", "ka": "geo",
+    "kr": "kau", "kk": "kaz", "km": "khm", "ki": "kik", "rw": "kin", "ky": "kir", "kv": "kom", "kg": "kon",
+    "ko": "kor", "kj": "kua", "ku": "kur", "lo": "lao", "la": "lat", "lv": "lav", "li": "lim", "ln": "lin",
+    "lt": "lit", "lb": "ltz", "lu": "lub", "lg": "lug", "mh": "mah", "ml": "mal", "mr": "mar", "mk": "mac",
+    "mg": "mlg", "mt": "mlt", "mn": "mon", "mi": "mao", "ms": "may", "my": "bur", "na": "nau", "nv": "nav",
+    "nr": "nbl", "nd": "nde", "ng": "ndo", "ne": "nep", "nl": "dut", "nn": "nno", "nb": "nob", "no": "nor",
+    "ny": "nya", "oc": "oci", "oj": "oji", "or": "ori", "om": "orm", "os": "oss", "pa": "pan", "pi": "pli",
+    "pl": "pol", "pt": "por", "ps": "pus", "qu": "que", "rm": "roh", "ro": "rum", "rn": "run", "ru": "rus",
+    "sg": "sag", "sa": "san", "sr": "srp", "si": "sin", "sk": "slo", "sl": "slv", "se": "sme", "sm": "smo",
+    "sn": "sna", "sd": "snd", "so": "som", "st": "sot", "es": "spa", "sq": "alb", "sc": "srd", "ss": "ssw",
+    "su": "sun", "sw": "swa", "sv": "swe", "ty": "tah", "ta": "tam", "tt": "tat", "te": "tel", "tg": "tgk",
+    "tl": "tgl", "th": "tha", "ti": "tir", "to": "ton", "tn": "tsn", "ts": "tso", "tk": "tuk", "tr": "tur",
+    "tw": "twi", "ug": "uig", "uk": "ukr", "ur": "urd", "uz": "uzb", "ve": "ven", "vi": "vie", "vo": "vol",
+    "wa": "wln", "wo": "wol", "xh": "xho", "yi": "yid", "yo": "yor", "za": "zha", "zh": "chi", "ze": "chi",
+    "zu": "zul",
 }  # fmt: skip
+# TMDB original_language codes in the language Sonarr/Radarr name: TMDB's
+# own "cn" is Cantonese, which they call Chinese, and they call Bokmål
+# Norwegian. Jellyfin's playback knows no "cn" and reads "nb" as nob (see jellyfin_language).
+TMDB_LANGUAGE_CODES = ISO_639_1 | {"cn": "chi", "nb": "nor"}
 UNTAGGED = {"", "und", "unk", "zxx"}
 SECONDARY_AUDIO = ("comment", "descri", "(ad)", "compatib")
 STANDARD_FPS = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)]
@@ -314,6 +338,20 @@ def normalise_language(code: str | None) -> str:
     return LANGUAGE_ALIASES.get(code, code) or "und"
 
 
+def jellyfin_language(code: str | None) -> str | None:
+    """A TMDB original language or a user's language preference as Jellyfin 12.4's NormalizeLanguage resolves it.
+
+    Returns the ISO 639-2/B code, or None for no language. A code Jellyfin
+    does not know (TMDB's "cn") comes back as given: it then matches no track,
+    as upstream, rather than counting as no original language, which would
+    let the default flag pick the audio.
+    """
+    code = (code or "").strip().lower()
+    if not code:
+        return None
+    return ISO_639_1.get(code) or normalise_language(code)
+
+
 def sql_params(keep_subs: list[str]) -> dict[str, str]:
     """The named parameters SQL_CHECKS queries use."""
     # The database keeps the muxer's tag, so match both the /B and /T spellings.
@@ -414,7 +452,7 @@ def metadata_language_findings(
         expected = LANGUAGE_CODES.get(arr_name or "")
         if not expected or not language:
             continue
-        actual = TMDB_LANGUAGE_CODES.get(language)
+        actual = TMDB_LANGUAGE_CODES.get(language.lower())
         if actual != expected:
             lines.append(f"{name}: Jellyfin {language}{'' if actual else ' (unmapped)'}, Sonarr/Radarr {arr_name}")
     return sorted(lines)
@@ -425,8 +463,7 @@ def metadata_language_findings(
 # English with any other. The rule belongs to the users' settings, not the
 # files (same_language_default_subs keeps files neutral), so this check reports
 # what each user's settings make Jellyfin pick. The functions below mirror
-# Jellyfin 12.4's MediaSourceManager.SetDefaultAudioStreamIndex (for users on
-# original-language audio without the default-track override) and
+# Jellyfin 12.4's MediaSourceManager.SetDefaultAudioStreamIndex and
 # MediaStreamSelector.GetDefaultSubtitleStreamIndex.
 
 UNDEFINED_LANGUAGES = {"", "und", "unknown", "undetermined", "mul", "zxx"}
@@ -451,15 +488,16 @@ class PolicyItem(NamedTuple):
 
     show: str
     path: str  # container path
-    original_language: str | None  # ISO 639-2/B, an episode inheriting its series'
+    # jellyfin_language of the TMDB code, which an episode without one inherits from its series
+    original_language: str | None
     streams: list[Stream]
 
 
 def jellyfin_audio(streams: list[Stream], original_language: str | None) -> Stream | None:
     """The audio Jellyfin plays for a user on original-language audio, without the default-track override.
 
-    original_language is the item's ISO 639-2/B original language (from its
-    TMDB code), or None. A track flagged original wins when it is in that
+    original_language is the item's original language as jellyfin_language
+    resolves it, or None. A track flagged original wins when it is in that
     language (or the item has none); otherwise the first track of the best
     score: the original language, then forced, then default.
     """
@@ -547,7 +585,8 @@ def subtitle_policy_problem(
 def policy_items(conn: sqlite3.Connection) -> Iterator[PolicyItem]:
     """Every movie and episode with its audio and subtitle streams."""
     rows = conn.execute(
-        """select i.Id, i.Show, i.Path, coalesce(nullif(b.OriginalLanguage, ''), nullif(p.OriginalLanguage, '')),
+        # coalesce, not nullif: like Episode.GetInheritedOriginalLanguage, an episode inherits only a NULL.
+        """select i.Id, i.Show, i.Path, coalesce(b.OriginalLanguage, p.OriginalLanguage),
                   m.StreamType, m.Language, m.IsDefault, m.IsForced, m.IsExternal, m.IsOriginal, m.Path
            from items i join BaseItems b on b.Id = i.Id left join BaseItems p on p.Id = i.SeriesId
            join MediaStreamInfos m on m.ItemId = i.Id and m.StreamType in (0, 2)
@@ -563,7 +602,7 @@ def policy_items(conn: sqlite3.Connection) -> Iterator[PolicyItem]:
             )
             for *_, kind, lang, default, forced, external, original, stream_path in rows_of_item
         ]  # fmt: skip
-        yield PolicyItem(show, item_path, TMDB_LANGUAGE_CODES.get(tmdb_language or ""), streams)
+        yield PolicyItem(show, item_path, jellyfin_language(tmdb_language), streams)
 
 
 def plays_french(item: PolicyItem) -> bool:
@@ -603,7 +642,7 @@ def subtitle_policy_findings(conn: sqlite3.Connection) -> list[str]:
     for user, mode, language in conn.execute(
         "select Username, SubtitleMode, SubtitleLanguagePreference from Users order by Username"
     ):
-        settings.setdefault((mode, normalise_language(language) if language else ""), []).append(user)
+        settings.setdefault((mode, jellyfin_language(language) or ""), []).append(user)
     items = list(policy_items(conn))
     lines = []
     for (mode, preferred), names in sorted(settings.items()):
