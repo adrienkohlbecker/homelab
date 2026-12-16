@@ -782,3 +782,121 @@ def test_subtitle_policy_findings_counts_per_show(french_series: sqlite3.Connect
         "[c: Smart fre] Bref: fre audio plays none, wants fre x2",
         "[c: Smart fre] m: eng audio plays none, wants eng x1",
     ]
+
+
+def episode(season: int, number: int, title: str, runtime: int = 22) -> dict[str, Any]:
+    return {"seasonNumber": season, "episodeNumber": number, "title": title, "runtime": runtime}
+
+
+SHOW = [
+    episode(2, 1, "Fire Drill"), episode(2, 2, "Garden Party"), episode(2, 3, "The Garden Party Afterparty"),
+    episode(2, 4, "Night Shift"), episode(2, 5, "Reunion Part 1"), episode(2, 6, "Reunion Part 2"),
+]  # fmt: skip
+
+
+def episode_file(release: str, *episodes: dict[str, Any], runtime: float = 22 * 60) -> Any:
+    return audit.EpisodeFile("Show", f"/media/TV/Show/{release}.mkv", release, runtime, list(episodes))
+
+
+@pytest.mark.parametrize(
+    ("release", "count"),
+    [
+        ("Show.S02E05-E06.1080p.WEB", 2),
+        ("Show.S02E05E06.1080p", 2),
+        ("Show.S02E05-06.1080p", 2),
+        ("Show.S02E05.Reunion.1080p", 1),
+        ("Show.S02E05-1080p", 1),
+        ("Show.2010.1080p.WEB", None),
+    ],
+)
+def test_named_episode_count(release: str, count: int | None) -> None:
+    assert audit.named_episode_count(release) == count
+
+
+def test_episode_count_flags_doubles_filed_as_single_and_the_reverse() -> None:
+    files = [
+        episode_file("Show.S02E05-E06.Reunion.1080p", SHOW[4], runtime=44 * 60),
+        episode_file("Show.S02E01.Fire.Drill.1080p", SHOW[0], SHOW[1]),
+        episode_file("Show.S02E05-E06.Reunion.1080p", SHOW[4], SHOW[5]),
+        episode_file("", SHOW[3]),
+        episode_file("Show.S01E02.2015.1080p", SHOW[0], SHOW[1], runtime=44 * 60),
+    ]
+    assert audit.episode_count_findings(files) == [
+        "Show S02E05: filed as 1 episode(s), the release numbers 2 (Show.S02E05-E06.Reunion.1080p)",
+        "Show S02E01+S02E02: filed as 2 episode(s), the release numbers 1 (Show.S02E01.Fire.Drill.1080p)",
+    ]
+
+
+def test_runtime_flags_files_far_from_their_episodes() -> None:
+    files = [
+        episode_file("double", SHOW[0], runtime=44 * 60),
+        episode_file("extended", SHOW[1], runtime=39 * 60),
+        episode_file("clip", SHOW[2], runtime=11 * 60),
+        episode_file("single as double", SHOW[4], SHOW[5], runtime=22 * 60),
+        episode_file("special", episode(0, 1, "Bonus"), runtime=90 * 60),
+        episode_file("no runtime", episode(2, 7, "Unknown", runtime=0), runtime=90 * 60),
+        episode_file("unprobed", SHOW[3], runtime=0),
+    ]
+    assert audit.runtime_findings(files) == [
+        "Show S02E01: runs 44 min, its episodes 22 min (2.0x; more episodes than filed?)",
+        "Show S02E03: runs 11 min, its episodes 22 min (0.5x; fewer episodes than filed, or the wrong video?)",
+        "Show S02E05+S02E06: runs 22 min, its episodes 44 min (0.5x; fewer episodes than filed, or the wrong video?)",
+    ]
+
+
+def test_title_flags_releases_naming_another_episode_or_none() -> None:
+    files = [
+        episode_file("Show.S02E01.Garden.Party.1080p.WEB-DL", SHOW[0]),
+        episode_file("Show.S02E04.Afterparty.1080p.WEB-DL", SHOW[3]),
+        episode_file("Show.S02E02.Late.Night.Talk.September.30.1080p", SHOW[1]),
+        episode_file("Show.S02E02.Garden.Party.Extended.1080p", SHOW[1]),
+        episode_file("Show.S02E05.Reunion.Part.1.1080p", SHOW[4]),
+        episode_file("Show.S02E06.FiNAL.1080p", SHOW[5]),
+        episode_file("Show.S02E06.2019.1080p", SHOW[5]),
+        episode_file("Show.S02E04.Garden.Shift.1080p", SHOW[3]),
+        episode_file("", SHOW[2]),
+    ]
+    assert audit.title_findings(files, {"Show": SHOW}) == [
+        "Show S02E01: the release titles it 'Garden Party', which is S02E02 'Garden Party'"
+        " (Show.S02E01.Garden.Party.1080p.WEB-DL)",
+        "Show S02E04: the release titles it 'Afterparty', which is S02E03 'The Garden Party Afterparty'"
+        " (Show.S02E04.Afterparty.1080p.WEB-DL)",
+        "Show S02E02: the release titles it 'Late Night Talk September 30', which matches no episode well"
+        " (Show.S02E02.Late.Night.Talk.September.30.1080p)",
+    ]
+
+
+def test_repeated_content_compares_same_length_files_by_their_ending() -> None:
+    endings = {"a": "same ending", "b": "same ending", "c": "other ending", "d": None, "e": "same ending"}
+    files = [
+        audit.EpisodeFile("Show", "a", "", 1000.0, [SHOW[0]]),
+        audit.EpisodeFile("Show", "b", "", 1000.6, [SHOW[1]]),
+        audit.EpisodeFile("Show", "c", "", 1000.2, [SHOW[2]]),
+        audit.EpisodeFile("Show", "d", "", 1000.1, [SHOW[3]]),
+        audit.EpisodeFile("Show", "e", "", 1300.0, [SHOW[4]]),
+        audit.EpisodeFile("Other", "f", "", 1000.0, [SHOW[5]]),
+    ]
+    read = []
+
+    def ending(path: str, runtime: float) -> str | None:
+        read.append(path)
+        return endings.get(path, "same ending")
+
+    assert audit.duplicate_findings(files, ending) == ["Show: S02E01, S02E02 end on the same subtitles"]
+    assert sorted(read) == ["a", "b", "c", "d"]
+
+
+def test_sonarr_episode_files_maps_files_to_episodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = {
+        "/series": [{"id": 1, "title": "Show"}],
+        "/episode?seriesId=1": [
+            {**SHOW[1], "episodeFileId": 10}, {**SHOW[0], "episodeFileId": 10}, {**SHOW[2], "episodeFileId": 0},
+        ],
+        "/episodefile?seriesId=1": [
+            {"id": 10, "path": "/media/TV/Show/a.mkv", "sceneName": "Show.S02E01E02", "mediaInfo": {"runTime": "1:02:03"}},
+        ],
+    }  # fmt: skip
+    monkeypatch.setattr(audit, "arr_get", lambda service, base, path: replies[path])
+    files, episodes = audit.sonarr_episode_files("http://sonarr")
+    assert [(f.label, f.release, f.runtime) for f in files] == [("Show S02E01+S02E02", "Show.S02E01E02", 3723.0)]
+    assert len(episodes["Show"]) == 3

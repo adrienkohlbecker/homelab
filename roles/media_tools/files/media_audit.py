@@ -7,7 +7,9 @@ It reads:
 - the Jellyfin database (opened read-only) for codecs, Dolby Vision
   configuration, frame rates, track flags, and metadata;
 - the Sonarr and Radarr APIs (keys read from their config.xml in-process,
-  never printed) for each title's original language and the files they track;
+  never printed) for each title's original language, the files they track,
+  and episode files whose release name, length or content says Sonarr filed
+  them as the wrong episode;
 - the Jellyfin API for why active sessions transcode;
 - the media tree for mislabelled containers, stale trickplay folders, and
   sidecar subtitles that are not UTF-8 or read as hearing-impaired without
@@ -36,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
@@ -800,6 +803,231 @@ def tracking_findings(jellyfin_paths: dict[str, str], arr: ArrLibrary) -> dict[s
     }
 
 
+# --- Sonarr episode mapping -------------------------------------------------
+
+# SxxEyy, then any further episodes: E06, -E06, -06, E06E07.
+EPISODE_TOKEN = re.compile(r"(?i)\bS\d{1,3}E(\d{1,3})((?:[-_ .]?E\d{1,3}|-\d{1,3}(?!\d))*)(?!\d)")
+# Where a release name's episode title ends: the first quality, source or codec token.
+RELEASE_TAGS = re.compile(
+    r"(?i)\b(?:2160p|1080p|720p|576p|480p|extended|proper|repack|internal|web|webrip|web-dl|bluray|blu-ray|hdtv|amzn"
+    r"|pcok|nf|hulu|dsnp|atvp|hmax|max|dvdrip|remux|ddp?\d|dd\+?|aac|x26[45]|h\.?26[45]|hevc|10bit|multi|french"
+    r"|vostfr|subbed|dubbed|uncut|unrated|imax)\b"
+)
+TITLE_NOISE = {"the", "and", "part", "final"}
+# File runtime over the runtime Sonarr gives its episodes. Measured on lab in
+# 2026-12: extended cuts reach 1.8x and the shortest correct files 0.64x.
+RUNTIME_RATIO_HIGH, RUNTIME_RATIO_LOW = 1.9, 0.55
+
+
+class EpisodeFile(NamedTuple):
+    """A Sonarr episode file and the episodes Sonarr files it as."""
+
+    series: str
+    path: str
+    release: str  # release name recorded at import; empty after a manual import
+    runtime: float  # seconds, from Sonarr's media info; 0 when unknown
+    episodes: list[dict[str, Any]]
+
+    @property
+    def label(self) -> str:
+        numbers = "+".join(f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in self.episodes)
+        return f"{self.series} {numbers or '(no episode)'}"
+
+    @property
+    def season(self) -> int:
+        return self.episodes[0]["seasonNumber"] if self.episodes else 0
+
+
+def clock_seconds(text: str | None) -> float:
+    """Seconds in Sonarr's "h:mm:ss" or "mm:ss" runtime; 0 for none."""
+    seconds = 0.0
+    for part in (text or "0").split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def sonarr_episode_files(base: str) -> tuple[list[EpisodeFile], dict[str, list[dict[str, Any]]]]:
+    """Every Sonarr episode file, and every episode of each series by series title."""
+    files, episodes_by_series = [], {}
+    for series in arr_get("sonarr", base, "/series"):
+        episodes = arr_get("sonarr", base, f"/episode?seriesId={series['id']}")
+        episodes_by_series[series["title"]] = episodes
+        filed: dict[int, list[dict[str, Any]]] = collections.defaultdict(list)
+        for episode in sorted(episodes, key=lambda e: (e["seasonNumber"], e["episodeNumber"])):
+            if episode.get("episodeFileId"):
+                filed[episode["episodeFileId"]].append(episode)
+        files.extend(
+            EpisodeFile(series["title"], f["path"], f.get("sceneName") or "",
+                        clock_seconds((f.get("mediaInfo") or {}).get("runTime")), filed[f["id"]])
+            for f in arr_get("sonarr", base, f"/episodefile?seriesId={series['id']}")
+        )  # fmt: skip
+    return files, episodes_by_series
+
+
+def named_episode_count(release: str) -> int | None:
+    """How many episodes a release name numbers (S01E05-E06 is 2), or None without an SxxEyy."""
+    match = EPISODE_TOKEN.search(release)
+    if not match:
+        return None
+    first, rest = int(match[1]), re.findall(r"\d+", match[2])
+    return int(rest[-1]) - first + 1 if rest and int(rest[-1]) > first else 1
+
+
+def runtime_ratio(file: EpisodeFile) -> float | None:
+    """File runtime over the runtime Sonarr gives its episodes; None when either is unknown or it is a special."""
+    expected = sum(e.get("runtime") or 0 for e in file.episodes) * 60
+    if not file.runtime or not file.season or not all(e.get("runtime") for e in file.episodes):
+        return None
+    return file.runtime / expected
+
+
+def episode_count_findings(files: Iterable[EpisodeFile]) -> list[str]:
+    """Files whose release name numbers more or fewer episodes than Sonarr files them as.
+
+    A file whose runtime matches the episodes it is filed as is skipped: the
+    release follows another numbering (a streamer's, which can pack several
+    TVDB segments into one episode), and Sonarr mapped it on purpose.
+    """
+    lines = []
+    for file in files:
+        named = named_episode_count(file.release)
+        ratio = runtime_ratio(file)
+        confirmed = ratio is not None and RUNTIME_RATIO_LOW < ratio < RUNTIME_RATIO_HIGH
+        if file.episodes and named and named != len(file.episodes) and not confirmed:
+            lines.append(f"{file.label}: filed as {len(file.episodes)} episode(s), the release numbers {named}"
+                         f" ({file.release})")  # fmt: skip
+    return lines
+
+
+def runtime_findings(files: Iterable[EpisodeFile]) -> list[str]:
+    """Files far longer or shorter than the episodes Sonarr files them as.
+
+    Longer suggests a double episode filed as one, shorter a single filed as
+    a double, a clip, or the wrong video. Specials (season 0) and episodes
+    with no runtime are skipped.
+    """
+    lines = []
+    for file in files:
+        ratio = runtime_ratio(file)
+        if ratio is not None and (ratio >= RUNTIME_RATIO_HIGH or ratio <= RUNTIME_RATIO_LOW):
+            expected = file.runtime / ratio
+            hint = "more episodes than filed?" if ratio > 1 else "fewer episodes than filed, or the wrong video?"
+            lines.append(f"{file.label}: runs {file.runtime / 60:.0f} min, its episodes {expected / 60:.0f} min"
+                         f" ({ratio:.1f}x; {hint})")  # fmt: skip
+    return lines
+
+
+def title_words(text: str) -> set[str]:
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower().replace("'", "")
+    words = re.split(r"[^a-z0-9]+", text)
+    return {word for word in words if len(word) > 2 and not word.isdigit() and word not in TITLE_NOISE}
+
+
+def release_title(release: str) -> str:
+    """The episode title in a release name: the words between SxxEyy and the first quality tag."""
+    match = EPISODE_TOKEN.search(release)
+    if not match:
+        return ""
+    rest = release[match.end() :]
+    tag = RELEASE_TAGS.search(rest)
+    return (rest[: tag.start()] if tag else rest).replace(".", " ").strip(" -_")
+
+
+def title_findings(files: Iterable[EpisodeFile], episodes_by_series: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Files whose release name titles another episode of the series, or no episode at all.
+
+    A title that shares more than half its words with another episode, and
+    more than with the filed one, is a misfiled file. One that shares no word
+    with the filed episode and matches no other that well (two words or more)
+    is weaker: a foreign or alternate title, or a different programme.
+    Numbers are ignored, since a year often follows SxxEyy.
+    """
+    lines = []
+    for file in files:
+        title = release_title(file.release)
+        words = title_words(title)
+        if not words or not file.episodes:
+            continue
+
+        def score(episode: dict[str, Any], words: set[str] = words) -> float:
+            return len(words & title_words(episode.get("title") or "")) / len(words)
+
+        filed = max(score(e) for e in file.episodes)
+        others = [e for e in episodes_by_series.get(file.series, []) if e not in file.episodes]
+        best = max(others, key=score, default=None)
+        if best and score(best) > max(filed, 0.5):
+            lines.append(
+                f"{file.label}: the release titles it {title!r}, which is"
+                f" S{best['seasonNumber']:02d}E{best['episodeNumber']:02d} {best['title']!r} ({file.release})"
+            )
+        elif not filed and len(words) >= 2:
+            lines.append(
+                f"{file.label}: the release titles it {title!r}, which matches no episode well ({file.release})"
+            )
+    return lines
+
+
+def ending_text(path: str, runtime: float) -> str | None:
+    """The text of the first subtitle track over the last tenth of a file, or None without enough of it."""
+    result = subprocess.run(
+        [
+            *FFMPEG,
+            "-nostdin",
+            "-v",
+            "error",
+            "-ss",
+            f"{runtime * 0.9:.0f}",
+            "-i",
+            path,
+            "-map",
+            "0:s:0",
+            "-f",
+            "srt",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    text = [line for line in lines if line and "-->" not in line and not line.isdigit()]
+    return "\n".join(text) if result.returncode == 0 and len(text) >= 5 else None
+
+
+def duplicate_findings(files: Iterable[EpisodeFile], ending: Callable[[str, float], str | None]) -> list[str]:
+    """Files of one series that run the same length (within 1 s) and end on the same subtitle text.
+
+    Same-length episodes are common (fixed-length shows), so the subtitle
+    text decides; files with no text subtitle track are not compared.
+    """
+    by_series: dict[str, list[EpisodeFile]] = collections.defaultdict(list)
+    for file in files:
+        if file.runtime and file.episodes:
+            by_series[file.series].append(file)
+    lines = []
+    for series_files in by_series.values():
+        series_files.sort(key=lambda f: f.runtime)
+        group: list[EpisodeFile] = []
+        for file in [*series_files, None]:
+            if file and group and file.runtime - group[-1].runtime <= 1:
+                group.append(file)
+                continue
+            if len(group) > 1:
+                endings = collections.defaultdict(list)
+                for member in group:
+                    text = ending(member.path, member.runtime)
+                    if text:
+                        endings[text].append(member)
+                lines.extend(
+                    f"{same[0].series}: {', '.join(m.label.removeprefix(m.series + ' ') for m in same)}"
+                    " end on the same subtitles"
+                    for same in endings.values() if len(same) > 1
+                )  # fmt: skip
+            group = [file] if file else []
+    return sorted(lines)
+
+
 # --- Files on disk ----------------------------------------------------------
 
 
@@ -1368,6 +1596,10 @@ class Context:
         return self.shared("videos", lambda: library_videos(self.conn))
 
     @property
+    def sonarr(self) -> tuple[list[EpisodeFile], dict[str, list[dict[str, Any]]]]:
+        return self.shared("sonarr", lambda: sonarr_episode_files(self.config["sonarr"]))
+
+    @property
     def history(self) -> dict[str, list[str]]:
         return self.shared("history", lambda: journal_history(self.args.since))
 
@@ -1438,6 +1670,16 @@ CHECKS: list[Check] = [
           lambda ctx: ctx.language["unmapped_language"], full=True),
     Check("original_language_mismatch", "Jellyfin original language differs from Sonarr/Radarr"
                                         " (fix the TMDB match in Jellyfin or the arr)", metadata_language_check),
+    Check("episode_count", "Release name numbers more or fewer episodes than Sonarr files it as"
+                           " (a double filed as single, or the reverse)",
+          lambda ctx: episode_count_findings(ctx.sonarr[0])),
+    Check("episode_runtime", "Episode file far longer or shorter than the episodes Sonarr files it as",
+          lambda ctx: runtime_findings(ctx.sonarr[0])),
+    Check("episode_title", "Release name titles another episode, or none, of the series",
+          lambda ctx: title_findings(*ctx.sonarr)),
+    Check("repeated_content", "Episodes of a series that end on the same subtitles, one video filed twice"
+                              " (reads the last tenth of each same-length file; slow)",
+          lambda ctx: duplicate_findings(ctx.sonarr[0], ending_text), opt_in=True),
     Check("untracked", "In Jellyfin, not tracked by Sonarr/Radarr", lambda ctx: ctx.tracking["untracked"]),
     Check("unscanned", "Tracked by Sonarr/Radarr, not in Jellyfin", lambda ctx: ctx.tracking["unscanned"]),
     Check("mislabelled_container", "Extension does not match the container",
