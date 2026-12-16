@@ -90,7 +90,7 @@ STANDARD_FPS = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1)
 
 VIEWS = """
 create temp view items as
-select Id, Type, Path, Name, Overview, Size, TotalBitrate, RunTimeTicks, IndexNumber, ParentIndexNumber,
+select Id, Type, Path, Name, Overview, Size, TotalBitrate, RunTimeTicks, IndexNumber, ParentIndexNumber, SeriesId,
        coalesce(SeriesName, Name) as Show,
        case when Type like '%.Episode'
             then coalesce(SeriesName, '?') || ' S' || coalesce(ParentIndexNumber, '?') || 'E' || coalesce(IndexNumber, '?')
@@ -222,15 +222,16 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
     ("same_language_default_subs", "Full subtitle flagged default in the default audio's language"
                                    " (Jellyfin's Default subtitle mode turns it on for every playback)",
      """select i.Title || ' -- ' || group_concat(s.Lang || ' ' || s.Codec || coalesce(' "' || s.Title || '"', ''), ', ')
-        from items i join s on s.ItemId = i.Id join a on a.ItemId = i.Id and a.IsDefault = 1
+        from items i join s on s.ItemId = i.Id
         where s.IsDefault = 1 and coalesce(s.IsForced, 0) = 0 and s.Lang != 'und'
-          and norm_lang(s.Lang) = norm_lang(a.Lang)
+          and exists (select 1 from a where a.ItemId = i.Id and a.IsDefault = 1 and norm_lang(a.Lang) = norm_lang(s.Lang))
         group by i.Id order by 1"""),
     ("same_language_forced_subs", "Forced subtitle in the default audio's language (informational: usually translates"
                                   " foreign-language dialogue; one as long as the full track is likely mis-flagged)",
      """select i.Show || ': ' || s.Lang || ' x' || count(distinct i.Id)
-        from items i join s on s.ItemId = i.Id join a on a.ItemId = i.Id and a.IsDefault = 1
-        where s.IsForced = 1 and s.Lang != 'und' and norm_lang(s.Lang) = norm_lang(a.Lang)
+        from items i join s on s.ItemId = i.Id
+        where s.IsForced = 1 and s.Lang != 'und'
+          and exists (select 1 from a where a.ItemId = i.Id and a.IsDefault = 1 and norm_lang(a.Lang) = norm_lang(s.Lang))
         group by i.Show, s.Lang order by count(distinct i.Id) desc, 1"""),
     ("ass_subs", "Styled ASS/SSA subtitles (informational: a client without libass burns them in, which transcodes)",
      """select i.Show || ': ' || count(distinct i.Id) from items i join s on s.ItemId = i.Id
@@ -288,7 +289,8 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
     ("duplicate_episodes", "Episodes sharing a series, season and episode number",
      """select i.Title || ' x' || count(*) from items i
         where i.Type like '%.Episode' and i.IndexNumber is not null and i.ParentIndexNumber is not null
-        group by i.Show, i.ParentIndexNumber, i.IndexNumber having count(*) > 1 order by 1"""),
+        group by coalesce(i.SeriesId, i.Show), i.ParentIndexNumber, i.IndexNumber having count(*) > 1
+        order by 1"""),
 ]  # fmt: skip
 
 

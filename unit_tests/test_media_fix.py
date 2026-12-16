@@ -495,7 +495,7 @@ def test_cmd_metadata_refreshes_items_without_an_original_language(
     with sqlite3.connect(db) as conn:
         conn.executescript(
             """create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
-                 TotalBitrate integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
+                 TotalBitrate integer, IndexNumber integer, ParentIndexNumber integer, SeriesId text, SeriesName text,
                  ProductionYear integer, IsVirtualItem integer default 0, OriginalLanguage text);
                create table MediaStreamInfos (ItemId text, StreamType integer, Language text);"""
         )

@@ -12,7 +12,7 @@ audit = load_repo_module("roles/media_tools/files/media_audit.py", name="media_a
 
 SCHEMA = """
 create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
-  TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
+  TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer, SeriesId text, SeriesName text,
   ProductionYear integer, IsVirtualItem integer default 0, OriginalLanguage text);
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
@@ -71,13 +71,22 @@ def library(tmp_path: Path) -> sqlite3.Connection:
             db, "Patched", 2, 2, "PGSSUB", Language="eng", Title="English (SDH)", IsDefault=1, IsHearingImpaired=1
         )
         add_stream(db, "Patched", 3, 2, "subrip", Language="eng", Title="Forced", IsDefault=1, IsForced=1)
+        # A second default audio track must not list the subtitles twice.
+        add_stream(db, "Patched", 4, 0, "ac3", Language="eng", IsDefault=1)
 
         for episode, title in ((1, "Pilot"), (1, "Pilot again"), (2, "")):
             item_id = f"Anime{episode}{title}"
-            add_item(db, item_id, EPISODE, SeriesName="Anime", ParentIndexNumber=1, IndexNumber=episode, Name=title)
+            add_item(
+                db, item_id, EPISODE, SeriesId="s1", SeriesName="Anime", ParentIndexNumber=1, IndexNumber=episode,
+                Name=title,
+            )  # fmt: skip
             add_stream(db, item_id, 0, 1, "h264", Profile="High 10", BitDepth=10, RealFrameRate=23.81)
             add_stream(db, item_id, 1, 0, "aac", Language="jpn", IsDefault=1)
             add_stream(db, item_id, 2, 2, "ass", Language="eng")
+        # A remake sharing the series name is another series, not a duplicate.
+        add_item(db, "Remake", EPISODE, SeriesId="s2", SeriesName="Anime", ParentIndexNumber=1, IndexNumber=2)
+        add_stream(db, "Remake", 0, 1, "h264", RealFrameRate=23.976)
+        add_stream(db, "Remake", 1, 0, "aac", Language="jpn", IsDefault=1)
 
         add_item(db, "Dubbed", Path="/media/Dubbed.avi")
         add_stream(
