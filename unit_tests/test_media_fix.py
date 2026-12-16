@@ -215,13 +215,30 @@ def test_cmd_hi_renames_only_with_apply_and_never_overwrites(tmp_path: Path, mon
     assert sorted(p.name for p in show.iterdir()) == ["e1.en.hi.srt", "e2.en.hi.srt", "e2.en.srt"]
 
 
-def sub(code2: str, hi: bool = False, forced: bool = False) -> dict[str, Any]:
-    return {"code2": code2, "hi": hi, "forced": forced}
+def sub(code2: str, hi: bool = False, forced: bool = False, path: str | None = None) -> dict[str, Any]:
+    return {"code2": code2, "hi": hi, "forced": forced, "path": path}
 
 
 def test_hi_only_languages() -> None:
     subtitles = [sub("en", hi=True), sub("fr", hi=True), sub("fr"), sub("de", hi=True), sub("en", forced=True)]
-    assert fix.hi_only_languages(subtitles, ["en", "fr", "it"]) == ["en"]
+    assert fix.hi_only_languages(subtitles, ["en", "fr", "it"], set()) == ["en"]
+    stripped = [sub("en", path="/m/a.en.srt"), sub("fr", path="/m/a.fr.srt"), sub("fr", hi=True)]
+    assert fix.hi_only_languages(stripped, ["en", "fr"], {"/m/a.en.srt", "/m/a.fr.srt"}) == ["en", "fr"]
+
+
+def history(path: str, code2: str, action: int = 1, hi: bool = False) -> dict[str, Any]:
+    return {"subtitles_path": path, "action": action, "language": {"code2": code2, "hi": hi}}
+
+
+def test_stripped_hi_paths_reads_the_latest_content_row() -> None:
+    rows = [  # newest first
+        history("/m/a.en.srt", "en", action=5),  # a sync keeps the downloaded content
+        history("/m/a.en.srt", "en", hi=True),
+        history("/m/b.en.srt", "en"),  # replaced by a normal download
+        history("/m/b.en.srt", "en", hi=True),
+        history("/m/c.fr.srt", "fr", action=3, hi=True),
+    ]
+    assert fix.stripped_hi_paths(rows) == {"/m/a.en.srt", "/m/c.fr.srt"}
 
 
 def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,7 +248,12 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
             {"sonarrEpisodeId": 70, "season": 1, "episode": 2, "subtitles": [sub("en", hi=True), sub("fr")]},
             {"sonarrEpisodeId": 71, "season": 1, "episode": 3, "subtitles": [sub("en")]},
         ]},
-        "/movies?start=0&length=-1": {"data": [{"radarrId": 9, "title": "Film", "subtitles": [sub("fr", hi=True)]}]},
+        "/movies?start=0&length=-1": {"data": [
+            {"radarrId": 9, "title": "Film", "subtitles": [sub("fr", hi=True)]},
+            {"radarrId": 10, "title": "Stripped", "subtitles": [sub("en", path="/m/s.en.srt")]},
+        ]},
+        "/episodes/history?start=0&length=-1": {"data": []},
+        "/movies/history?start=0&length=-1": {"data": [history("/m/s.en.srt", "en", hi=True)]},
     }  # fmt: skip
     calls: list[tuple[str, str, Any]] = []
 
@@ -248,4 +270,5 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
     assert [c for c in calls if c[1] != "GET"] == [
         ("/episodes/subtitles", "PATCH", {"seriesid": 7, "episodeid": 70, "language": "en", "forced": "False", "hi": "False"}),
         ("/movies/subtitles", "PATCH", {"radarrid": 9, "language": "fr", "forced": "False", "hi": "False"}),
+        ("/movies/subtitles", "PATCH", {"radarrid": 10, "language": "en", "forced": "False", "hi": "False"}),
     ]  # fmt: skip

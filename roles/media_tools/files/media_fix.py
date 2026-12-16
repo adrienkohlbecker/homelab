@@ -18,7 +18,9 @@ a remux checks every video packet survived before it replaces the source.
   hi         add the hi flag to sidecar subtitles that read as hearing-impaired
              (a.en.srt -> a.en.hi.srt), so Jellyfin and Bazarr know
   replace_hi ask Bazarr for a normal subtitle wherever a language has only
-             hearing-impaired ones (sidecar or embedded). The search is non-HI
+             hearing-impaired ones: sidecar, embedded, or an HI download that
+             Bazarr's remove_HI mod saved under a normal name (its history still
+             records the download as HI). The search is non-HI
              only because Bazarr's profile lists a non-HI item for each language
              before its HI fallback (notes: runbooks/bazarr_config.md). A normal
              subtitle lands beside the HI one; nothing is deleted.
@@ -444,12 +446,35 @@ def bazarr_request(base: str, path: str, method: str = "GET", body: Any = None) 
     return audit.http_json(base + path, {"X-API-KEY": key}, method, body)
 
 
-def hi_only_languages(subtitles: list[dict[str, Any]], languages: list[str]) -> list[str]:
-    """Languages (ISO 639-1, as Bazarr reports them) whose only non-forced subtitles are hearing-impaired."""
+# Bazarr history actions that write a subtitle's content: download, manual
+# download, upgrade, upload. Syncs and translations keep or derive from it.
+CONTENT_ACTIONS = {1, 2, 3, 4}
+
+
+def stripped_hi_paths(history: list[dict[str, Any]]) -> set[str]:
+    """Subtitle paths whose content came from an HI download, per Bazarr's history.
+
+    remove_HI strips an HI subtitle's sound cues and saves it under a normal
+    name, so only the history row still says it was HI. history is newest first,
+    as Bazarr's API returns it; the latest content row for a path decides.
+    """
+    latest: dict[str, bool] = {}
+    for row in history:
+        path = row.get("subtitles_path")
+        if path and row.get("action") in CONTENT_ACTIONS and path not in latest:
+            latest[path] = bool((row.get("language") or {}).get("hi"))
+    return {path for path, hi in latest.items() if hi}
+
+
+def hi_only_languages(subtitles: list[dict[str, Any]], languages: list[str], stripped: set[str]) -> list[str]:
+    """Languages (ISO 639-1, as Bazarr reports them) whose only non-forced subtitles are hearing-impaired.
+
+    A subtitle counts as HI when Bazarr flags it or its path is in stripped.
+    """
     only = []
     for language in languages:
         present = [s for s in subtitles if s.get("code2") == language and not s.get("forced")]
-        if present and all(s.get("hi") for s in present):
+        if present and all(s.get("hi") or s.get("path") in stripped for s in present):
             only.append(language)
     return only
 
@@ -458,16 +483,18 @@ def cmd_replace_hi(args: argparse.Namespace) -> None:
     base = audit.load_config()["bazarr"]
     languages = args.languages.split(",")
     searches: list[tuple[str, str, dict[str, Any]]] = []
+    stripped = stripped_hi_paths(bazarr_request(base, "/episodes/history?start=0&length=-1")["data"])
     for series in bazarr_request(base, "/series?start=0&length=-1")["data"]:
         for episode in bazarr_request(base, f"/episodes?seriesid[]={series['sonarrSeriesId']}")["data"]:
-            for language in hi_only_languages(episode["subtitles"], languages):
+            for language in hi_only_languages(episode["subtitles"], languages, stripped):
                 label = f"{series['title']} S{episode['season']:02d}E{episode['episode']:02d}"
                 body = {"seriesid": series["sonarrSeriesId"], "episodeid": episode["sonarrEpisodeId"]}
                 searches.append((label, "/episodes/subtitles", body | {"language": language}))
+    stripped = stripped_hi_paths(bazarr_request(base, "/movies/history?start=0&length=-1")["data"])
     for movie in bazarr_request(base, "/movies?start=0&length=-1")["data"]:
         searches.extend(
             (movie["title"], "/movies/subtitles", {"radarrid": movie["radarrId"], "language": language})
-            for language in hi_only_languages(movie["subtitles"], languages)
+            for language in hi_only_languages(movie["subtitles"], languages, stripped)
         )
     for label, path, body in searches:
         print(f"{'searching' if args.apply else 'would search'} {body['language']} for {label}")
