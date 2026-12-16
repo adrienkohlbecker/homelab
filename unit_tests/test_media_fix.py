@@ -219,26 +219,8 @@ def sub(code2: str, hi: bool = False, forced: bool = False, path: str | None = N
     return {"code2": code2, "hi": hi, "forced": forced, "path": path}
 
 
-def test_hi_only_languages() -> None:
-    subtitles = [sub("en", hi=True), sub("fr", hi=True), sub("fr"), sub("de", hi=True), sub("en", forced=True)]
-    assert fix.hi_only_languages(subtitles, ["en", "fr", "it"], set()) == ["en"]
-    stripped = [sub("en", path="/m/a.en.srt"), sub("fr", path="/m/a.fr.srt"), sub("fr", hi=True)]
-    assert fix.hi_only_languages(stripped, ["en", "fr"], {"/m/a.en.srt", "/m/a.fr.srt"}) == ["en", "fr"]
-
-
 def history(path: str, code2: str, action: int = 1, hi: bool = False) -> dict[str, Any]:
     return {"subtitles_path": path, "action": action, "language": {"code2": code2, "hi": hi}}
-
-
-def test_stripped_hi_paths_reads_the_latest_content_row() -> None:
-    rows = [  # newest first
-        history("/m/a.en.srt", "en", action=5),  # a sync keeps the downloaded content
-        history("/m/a.en.srt", "en", hi=True),
-        history("/m/b.en.srt", "en"),  # replaced by a normal download
-        history("/m/b.en.srt", "en", hi=True),
-        history("/m/c.fr.srt", "fr", action=3, hi=True),
-    ]
-    assert fix.stripped_hi_paths(rows) == {"/m/a.en.srt", "/m/c.fr.srt"}
 
 
 def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,7 +244,7 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
         return replies.get(path)
 
     monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "http://bazarr/api"})
-    monkeypatch.setattr(fix, "bazarr_request", bazarr)
+    monkeypatch.setattr(audit, "bazarr_request", bazarr)
     fix.cmd_replace_hi(argparse.Namespace(languages="en,fr", apply=False))
     assert [c for c in calls if c[1] != "GET"] == []
     calls.clear()
@@ -271,4 +253,46 @@ def test_cmd_replace_hi_searches_non_hi_only_with_apply(monkeypatch: pytest.Monk
         ("/episodes/subtitles", "PATCH", {"seriesid": 7, "episodeid": 70, "language": "en", "forced": "False", "hi": "False"}),
         ("/movies/subtitles", "PATCH", {"radarrid": 9, "language": "fr", "forced": "False", "hi": "False"}),
         ("/movies/subtitles", "PATCH", {"radarrid": 10, "language": "en", "forced": "False", "hi": "False"}),
+    ]  # fmt: skip
+
+
+def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = audit.BazarrItem(
+        "Show S01E01",
+        "/episodes",
+        {"seriesid": 7, "episodeid": 70},
+        [
+            sub("fr", path="/media/TV/Show/e1.fr.srt"),
+            sub("en", hi=True, path="/media/TV/Show/e1.en.hi.srt"),
+            sub("de", path="/media/TV/Show/e1.de.srt"),  # fits the runtime
+        ],
+    )
+    downloaded = history("/media/TV/Show/e1.fr.srt", "fr") | {"provider": "gestdown", "subs_id": "42"}
+    calls: list[tuple[str, str, Any]] = []
+    monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "http://bazarr/api"})
+    monkeypatch.setattr(audit, "connect", lambda path: None)
+    monkeypatch.setattr(audit, "video_runtimes", lambda conn: {})
+    timing = [("TV/Show/e1.fr.srt", "late"), ("TV/Show/e1.en.hi.srt", "early"), ("TV/Gone/e9.fr.srt", "late")]
+    monkeypatch.setattr(audit, "subtitle_timing", lambda root, runtimes: timing)
+    monkeypatch.setattr(audit, "bazarr_history", lambda base: [downloaded])
+    monkeypatch.setattr(audit, "bazarr_items", lambda base: iter([item]))
+    monkeypatch.setattr(
+        audit,
+        "bazarr_request",
+        lambda base, path, method="GET", body=None, timeout=60: calls.append((path, method, body)),
+    )
+
+    fix.cmd_redownload_subs(argparse.Namespace(apply=False))
+    assert calls == []
+    assert "skipped /media/TV/Gone/e9.fr.srt: not indexed by Bazarr" in capsys.readouterr().out
+    fix.cmd_redownload_subs(argparse.Namespace(apply=True))
+    ids = {"seriesid": 7, "episodeid": 70}
+    assert calls == [
+        ("/episodes/blacklist", "POST",
+         ids | {"provider": "subvault", "subs_id": "42", "language": "fr", "subtitles_path": "/media/TV/Show/e1.fr.srt"}),
+        ("/episodes/subtitles", "DELETE",
+         ids | {"language": "en", "forced": "False", "hi": "True", "path": "/media/TV/Show/e1.en.hi.srt"}),
+        ("/episodes/subtitles", "PATCH", ids | {"language": "en", "forced": "False", "hi": "False"}),
     ]  # fmt: skip

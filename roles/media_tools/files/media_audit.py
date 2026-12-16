@@ -38,7 +38,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+
+import yaml
 
 JELLYFIN_DB = "/mnt/services/jellyfin/data/jellyfin.db"
 # Written by the media_tools role: Sonarr/Radarr/Jellyfin/Bazarr base URLs (from
@@ -341,6 +343,98 @@ def original_language_findings(
     }
 
 
+# --- Bazarr -------------------------------------------------------------------
+
+BAZARR_CONFIG = "/mnt/services/bazarr/config/config.yaml"
+# The languages of Bazarr's profile, as its API codes them (ISO 639-1).
+BAZARR_LANGUAGES = ["en", "fr"]
+
+
+class BazarrItem(NamedTuple):
+    """An episode or movie as Bazarr's API reports it."""
+
+    label: str
+    endpoint: str  # "/episodes" or "/movies": prefix of the subtitles and blacklist API paths
+    ids: dict[str, int]  # the item's id fields in those API calls
+    subtitles: list[dict[str, Any]]
+
+
+def bazarr_request(base: str, path: str, method: str = "GET", body: Any = None, timeout: float = 60) -> Any:
+    """Call the Bazarr API, reading its key from config.yaml."""
+    with open(BAZARR_CONFIG) as config:
+        key = yaml.safe_load(config)["auth"]["apikey"]
+    return http_json(base + path, {"X-API-KEY": key}, method, body, timeout)
+
+
+# Bazarr history actions that write a subtitle's content: download, manual
+# download, upgrade, upload. Syncs and translations keep or derive from it.
+CONTENT_ACTIONS = {1, 2, 3, 4}
+
+
+def latest_downloads(history: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The history row that last wrote each subtitle path's content (history newest first, as the API returns it)."""
+    latest: dict[str, dict[str, Any]] = {}
+    for row in history:
+        path = row.get("subtitles_path")
+        if path and row.get("action") in CONTENT_ACTIONS and path not in latest:
+            latest[path] = row
+    return latest
+
+
+def stripped_hi_paths(history: list[dict[str, Any]]) -> set[str]:
+    """Subtitle paths whose content came from an HI download, per Bazarr's history.
+
+    remove_HI strips an HI subtitle's sound cues and saves it under a normal
+    name, so only the history row still says it was HI. history is newest first,
+    as Bazarr's API returns it; the latest content row for a path decides.
+    """
+    return {path for path, row in latest_downloads(history).items() if (row.get("language") or {}).get("hi")}
+
+
+def hi_only_languages(subtitles: list[dict[str, Any]], languages: list[str], stripped: set[str]) -> list[str]:
+    """Languages (ISO 639-1, as Bazarr reports them) whose only non-forced subtitles are hearing-impaired.
+
+    A subtitle counts as HI when Bazarr flags it or its path is in stripped.
+    """
+    only = []
+    for language in languages:
+        present = [s for s in subtitles if s.get("code2") == language and not s.get("forced")]
+        if present and all(s.get("hi") or s.get("path") in stripped for s in present):
+            only.append(language)
+    return only
+
+
+def bazarr_items(base: str) -> Iterator[BazarrItem]:
+    """Every episode and movie Bazarr tracks, with its subtitles."""
+    for series in bazarr_request(base, "/series?start=0&length=-1")["data"]:
+        for episode in bazarr_request(base, f"/episodes?seriesid[]={series['sonarrSeriesId']}")["data"]:
+            yield BazarrItem(
+                f"{series['title']} S{episode['season']:02d}E{episode['episode']:02d}",
+                "/episodes",
+                {"seriesid": series["sonarrSeriesId"], "episodeid": episode["sonarrEpisodeId"]},
+                episode["subtitles"],
+            )
+    for movie in bazarr_request(base, "/movies?start=0&length=-1")["data"]:
+        yield BazarrItem(movie["title"], "/movies", {"radarrid": movie["radarrId"]}, movie["subtitles"])
+
+
+def bazarr_history(base: str) -> list[dict[str, Any]]:
+    """Bazarr's episode and movie history, each newest first (a path appears in only one)."""
+    return [
+        row
+        for kind in ("episodes", "movies")
+        for row in bazarr_request(base, f"/{kind}/history?start=0&length=-1")["data"]
+    ]
+
+
+def hi_only_subtitles(base: str, languages: list[str]) -> list[tuple[BazarrItem, str]]:
+    """(item, language) pairs whose only subtitles in that language are hearing-impaired."""
+    stripped = stripped_hi_paths(bazarr_history(base))
+    return [
+        (item, lang) for item in bazarr_items(base) for lang in hi_only_languages(item.subtitles, languages, stripped)
+    ]
+
+
 # --- Sonarr / Radarr --------------------------------------------------------
 
 
@@ -349,12 +443,12 @@ def load_config() -> dict[str, str]:
         return json.load(config)
 
 
-def http_json(url: str, headers: dict[str, str], method: str = "GET", body: Any = None) -> Any:
+def http_json(url: str, headers: dict[str, str], method: str = "GET", body: Any = None, timeout: float = 60) -> Any:
     """Send a JSON request and decode the reply (None when the body is empty)."""
     data = json.dumps(body).encode() if body is not None else None
     headers = headers | {"Accept": "application/json", "Content-Type": "application/json"}
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = response.read()
     return json.loads(payload) if payload else None
 
@@ -631,8 +725,15 @@ def timing_problem(cues: list[tuple[float, float]], runtime: float) -> str | Non
     return None
 
 
-def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[str]:
-    """Sidecar subtitles (relative to root) whose cues do not fit their video's runtime.
+def video_runtimes(conn: sqlite3.Connection) -> dict[str, float]:
+    """Host path to runtime in seconds of every video Jellyfin has probed."""
+    return {
+        host_path(p): t / 1e7 for p, t in conn.execute("select Path, RunTimeTicks from items where RunTimeTicks > 0")
+    }
+
+
+def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[tuple[str, str]]:
+    """Sidecar subtitles (path relative to root, problem) whose cues do not fit their video's runtime.
 
     runtimes maps host video paths to seconds. A sidecar belongs to the video
     whose file stem its name starts with; forced sidecars only cover some lines.
@@ -651,7 +752,7 @@ def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[str]:
                 cue_times(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower()), runtime
             )
         if problem:
-            found.append(f"{os.path.relpath(path, root)} -- {problem}")
+            found.append((os.path.relpath(path, root), problem))
     return sorted(found)
 
 
@@ -895,14 +996,18 @@ def audit(args: argparse.Namespace) -> None:
         [f"{path} -- {marked} of {total} cues" for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA)],
         args.limit,
     )
-    runtimes = {
-        host_path(p): t / 1e7 for p, t in conn.execute("select Path, RunTimeTicks from items where RunTimeTicks > 0")
-    }
     print_section(
         "subtitle_timing",
         "Sidecar subtitles whose cues run past the video or stop well before its end"
-        " (wrong cut or frame rate; a constant offset needs Bazarr's subsync)",
-        subtitle_timing(HOST_MEDIA, runtimes),
+        " (wrong cut or frame rate; media_fix redownload_subs replaces them)",
+        [f"{path} -- {problem}" for path, problem in subtitle_timing(HOST_MEDIA, video_runtimes(conn))],
+        args.limit,
+    )
+    print_section(
+        "hi_only",
+        "Languages whose only subtitles are hearing-impaired, including HI downloads Bazarr's remove_HI saved"
+        " under a normal name (media_fix replace_hi searches for normal ones)",
+        [f"{item.label}: {lang}" for item, lang in hi_only_subtitles(config["bazarr"], BAZARR_LANGUAGES)],
         args.limit,
     )
     coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE))

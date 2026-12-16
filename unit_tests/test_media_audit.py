@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import load_repo_module
@@ -366,5 +367,31 @@ def test_subtitle_timing_matches_sidecars_to_their_video(tmp_path: Path) -> None
     (show / "orphan.en.srt").write_text(late)
     runtimes = {str(show / "e1.mkv"): 2400.0, str(show / "e2.mkv"): 2600.0}
     assert audit.subtitle_timing(str(tmp_path), runtimes) == [
-        "TV/Show/e1.en.srt -- last cue at 50.0 min, video 40.0 min"
+        ("TV/Show/e1.en.srt", "last cue at 50.0 min, video 40.0 min")
     ]
+
+
+def sub(code2: str, hi: bool = False, forced: bool = False, path: str | None = None) -> dict[str, Any]:
+    return {"code2": code2, "hi": hi, "forced": forced, "path": path}
+
+
+def test_hi_only_languages() -> None:
+    subtitles = [sub("en", hi=True), sub("fr", hi=True), sub("fr"), sub("de", hi=True), sub("en", forced=True)]
+    assert audit.hi_only_languages(subtitles, ["en", "fr", "it"], set()) == ["en"]
+    stripped = [sub("en", path="/m/a.en.srt"), sub("fr", path="/m/a.fr.srt"), sub("fr", hi=True)]
+    assert audit.hi_only_languages(stripped, ["en", "fr"], {"/m/a.en.srt", "/m/a.fr.srt"}) == ["en", "fr"]
+
+
+def history(path: str, code2: str, action: int = 1, hi: bool = False) -> dict[str, Any]:
+    return {"subtitles_path": path, "action": action, "language": {"code2": code2, "hi": hi}}
+
+
+def test_stripped_hi_paths_reads_the_latest_content_row() -> None:
+    rows = [  # newest first
+        history("/m/a.en.srt", "en", action=5),  # a sync keeps the downloaded content
+        history("/m/a.en.srt", "en", hi=True),
+        history("/m/b.en.srt", "en"),  # replaced by a normal download
+        history("/m/b.en.srt", "en", hi=True),
+        history("/m/c.fr.srt", "fr", action=3, hi=True),
+    ]
+    assert audit.stripped_hi_paths(rows) == {"/m/a.en.srt", "/m/c.fr.srt"}

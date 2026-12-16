@@ -24,6 +24,12 @@ a remux checks every video packet survived before it replaces the source.
              only because Bazarr's profile lists a non-HI item for each language
              before its HI fallback (notes: runbooks/bazarr_config.md). A normal
              subtitle lands beside the HI one; nothing is deleted.
+  redownload_subs
+             replace the sidecar subtitles media_audit lists under
+             subtitle_timing: Bazarr blacklists the file (when it downloaded
+             it) and deletes it, then searches for another; one it did not
+             download is deleted and searched for again. Bazarr syncs the new
+             subtitle to the audio.
   trickplay  delete trickplay folders whose media file is gone
   redownload have Sonarr/Radarr replace what no repair fixes (Xvid, AVI,
              decode errors). It never deletes the current file: --apply runs
@@ -47,7 +53,6 @@ from pathlib import Path
 from typing import Any
 
 import media_audit as audit
-import yaml
 
 SECONDARY_AUDIO = audit.SECONDARY_AUDIO
 
@@ -414,8 +419,6 @@ def cmd_subtitles(args: argparse.Namespace) -> None:
 
 # --- hearing-impaired subtitles -------------------------------------------------
 
-BAZARR_CONFIG = "/mnt/services/bazarr/config/config.yaml"
-
 
 def hi_name(name: str) -> str:
     """The sidecar name with an hi flag before the extension: a.en.srt -> a.en.hi.srt."""
@@ -439,69 +442,68 @@ def cmd_hi(args: argparse.Namespace) -> None:
         print("then: media_fix rescan" if args.apply else "dry run: rerun with --apply to rename")
 
 
-def bazarr_request(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
-    """Call the Bazarr API, reading its key from config.yaml."""
-    with open(BAZARR_CONFIG) as config:
-        key = yaml.safe_load(config)["auth"]["apikey"]
-    return audit.http_json(base + path, {"X-API-KEY": key}, method, body)
-
-
-# Bazarr history actions that write a subtitle's content: download, manual
-# download, upgrade, upload. Syncs and translations keep or derive from it.
-CONTENT_ACTIONS = {1, 2, 3, 4}
-
-
-def stripped_hi_paths(history: list[dict[str, Any]]) -> set[str]:
-    """Subtitle paths whose content came from an HI download, per Bazarr's history.
-
-    remove_HI strips an HI subtitle's sound cues and saves it under a normal
-    name, so only the history row still says it was HI. history is newest first,
-    as Bazarr's API returns it; the latest content row for a path decides.
-    """
-    latest: dict[str, bool] = {}
-    for row in history:
-        path = row.get("subtitles_path")
-        if path and row.get("action") in CONTENT_ACTIONS and path not in latest:
-            latest[path] = bool((row.get("language") or {}).get("hi"))
-    return {path for path, hi in latest.items() if hi}
-
-
-def hi_only_languages(subtitles: list[dict[str, Any]], languages: list[str], stripped: set[str]) -> list[str]:
-    """Languages (ISO 639-1, as Bazarr reports them) whose only non-forced subtitles are hearing-impaired.
-
-    A subtitle counts as HI when Bazarr flags it or its path is in stripped.
-    """
-    only = []
-    for language in languages:
-        present = [s for s in subtitles if s.get("code2") == language and not s.get("forced")]
-        if present and all(s.get("hi") or s.get("path") in stripped for s in present):
-            only.append(language)
-    return only
-
-
 def cmd_replace_hi(args: argparse.Namespace) -> None:
     base = audit.load_config()["bazarr"]
-    languages = args.languages.split(",")
-    searches: list[tuple[str, str, dict[str, Any]]] = []
-    stripped = stripped_hi_paths(bazarr_request(base, "/episodes/history?start=0&length=-1")["data"])
-    for series in bazarr_request(base, "/series?start=0&length=-1")["data"]:
-        for episode in bazarr_request(base, f"/episodes?seriesid[]={series['sonarrSeriesId']}")["data"]:
-            for language in hi_only_languages(episode["subtitles"], languages, stripped):
-                label = f"{series['title']} S{episode['season']:02d}E{episode['episode']:02d}"
-                body = {"seriesid": series["sonarrSeriesId"], "episodeid": episode["sonarrEpisodeId"]}
-                searches.append((label, "/episodes/subtitles", body | {"language": language}))
-    stripped = stripped_hi_paths(bazarr_request(base, "/movies/history?start=0&length=-1")["data"])
-    for movie in bazarr_request(base, "/movies?start=0&length=-1")["data"]:
-        searches.extend(
-            (movie["title"], "/movies/subtitles", {"radarrid": movie["radarrId"], "language": language})
-            for language in hi_only_languages(movie["subtitles"], languages, stripped)
-        )
-    for label, path, body in searches:
-        print(f"{'searching' if args.apply else 'would search'} {body['language']} for {label}")
+    searches = audit.hi_only_subtitles(base, args.languages.split(","))
+    for item, language in searches:
+        print(f"{'searching' if args.apply else 'would search'} {language} for {item.label}")
         if args.apply:
-            bazarr_request(base, path, "PATCH", body | {"forced": "False", "hi": "False"})
+            body = item.ids | {"language": language, "forced": "False", "hi": "False"}
+            audit.bazarr_request(base, f"{item.endpoint}/subtitles", "PATCH", body)
     print(f"{len(searches)} hearing-impaired-only subtitles"
           + ("; searches queued in Bazarr" if args.apply else " (rerun with --apply to search)"))  # fmt: skip
+
+
+# Providers Bazarr renamed (RENAMED_PROVIDERS in its app/config.py). History keeps
+# the old name, but a blacklist entry only filters the provider's current name.
+RENAMED_PROVIDERS = {"gestdown": "subvault", "animetosho_xyz": "animetosho_net"}
+
+
+def subtitle_flag(subtitle: dict[str, Any], key: str) -> str:
+    return "True" if subtitle.get(key) else "False"
+
+
+def cmd_redownload_subs(args: argparse.Namespace) -> None:
+    base = audit.load_config()["bazarr"]
+    runtimes = audit.video_runtimes(audit.connect(audit.JELLYFIN_DB))
+    targets = {
+        container_path(audit.HOST_MEDIA + rel): problem
+        for rel, problem in audit.subtitle_timing(audit.HOST_MEDIA, runtimes)
+    }
+    downloads = audit.latest_downloads(audit.bazarr_history(base))
+    found = 0
+    for item in audit.bazarr_items(base):
+        for subtitle in item.subtitles:
+            path = subtitle.get("path")
+            if path not in targets:
+                continue
+            found += 1
+            download = downloads.get(path)
+            if download and not (download.get("provider") and download.get("subs_id")):
+                download = None  # Bazarr can only blacklist a subtitle it knows the provider id of
+            provider = RENAMED_PROVIDERS.get(download["provider"], download["provider"]) if download else None
+            how = f"blacklist {provider}" if download else "delete"
+            print(f"{'replacing' if args.apply else 'would replace'} {item.label} {subtitle['code2']}"
+                  f" ({targets.pop(path)}): {how} and search")  # fmt: skip
+            if not args.apply:
+                continue
+            if download:
+                # Bazarr deletes the file and searches the item's missing languages before it answers.
+                body = item.ids | {
+                    "provider": provider,
+                    "subs_id": download["subs_id"],
+                    "language": subtitle["code2"],
+                    "subtitles_path": path,
+                }
+                audit.bazarr_request(base, f"{item.endpoint}/blacklist", "POST", body, timeout=600)
+            else:
+                flags = {"forced": subtitle_flag(subtitle, "forced"), "hi": subtitle_flag(subtitle, "hi")}
+                body = item.ids | {"language": subtitle["code2"]} | flags
+                audit.bazarr_request(base, f"{item.endpoint}/subtitles", "DELETE", body | {"path": path})
+                audit.bazarr_request(base, f"{item.endpoint}/subtitles", "PATCH", body | {"hi": "False"}, timeout=600)
+    for path in sorted(targets):
+        print(f"skipped {path}: not indexed by Bazarr")
+    print(f"{found} subtitles" + ("; rerun media_audit once Bazarr is done" if args.apply else " (rerun with --apply)"))
 
 
 # --- trickplay / rescan -------------------------------------------------------
@@ -679,7 +681,7 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
     audit.arr_request("radarr", config["radarr"], "/command", "POST", {"name": "RescanMovie"})
     audit.jellyfin_request(config, "/Library/Refresh", "POST")
     for task in ("series_full_scan_subtitles", "movies_full_scan_subtitles"):
-        bazarr_request(config["bazarr"], "/system/tasks", "POST", {"taskid": task})
+        audit.bazarr_request(config["bazarr"], "/system/tasks", "POST", {"taskid": task})
     print("rescans queued in Sonarr, Radarr, Jellyfin, and Bazarr")
 
 
@@ -719,8 +721,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hi.set_defaults(func=cmd_hi)
 
     replace_hi = sub.add_parser("replace_hi", help="ask Bazarr for normal subtitles where only HI ones exist")
-    replace_hi.add_argument("--languages", default="en,fr", help="ISO 639-1 languages to check (Bazarr's codes)")
+    replace_hi.add_argument(
+        "--languages", default=",".join(audit.BAZARR_LANGUAGES), help="ISO 639-1 languages to check (Bazarr's codes)"
+    )
     replace_hi.set_defaults(func=cmd_replace_hi)
+
+    redownload_subs = sub.add_parser(
+        "redownload_subs", help="replace the sidecar subtitles media_audit lists under subtitle_timing"
+    )
+    redownload_subs.set_defaults(func=cmd_redownload_subs)
 
     trickplay = sub.add_parser("trickplay", help="delete trickplay folders whose media file is gone")
     trickplay.set_defaults(func=cmd_trickplay)
@@ -744,7 +753,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, Jellyfin, and Bazarr library rescans")
     rescan.set_defaults(func=cmd_rescan)
 
-    for command in (tracks, fps, remux, dovi, subtitles, hi, replace_hi, trickplay, redownload):
+    for command in (tracks, fps, remux, dovi, subtitles, hi, replace_hi, redownload_subs, trickplay, redownload):
         command.add_argument("--apply", action="store_true", help="make the changes (default: print the plan)")
     return parser.parse_args(argv)
 
