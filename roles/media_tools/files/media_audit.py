@@ -78,7 +78,7 @@ STANDARD_FPS = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1)
 
 VIEWS = """
 create temp view items as
-select Id, Type, Path, Name, Overview, Size, TotalBitrate, IndexNumber, ParentIndexNumber,
+select Id, Type, Path, Name, Overview, Size, TotalBitrate, RunTimeTicks, IndexNumber, ParentIndexNumber,
        coalesce(SeriesName, Name) as Show,
        case when Type like '%.Episode'
             then coalesce(SeriesName, '?') || ' S' || coalesce(ParentIndexNumber, '?') || 'E' || coalesce(IndexNumber, '?')
@@ -592,6 +592,69 @@ def unflagged_hi_subtitles(root: str) -> list[tuple[str, int, int]]:
     return sorted(found)
 
 
+# --- Subtitle timing ----------------------------------------------------------
+
+SRT_TIME = re.compile(
+    r"(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})[ \t]*-->[ \t]*(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})"
+)
+ASS_TIME = re.compile(
+    r"^Dialogue:[^,]*,(\d+):(\d{2}):(\d{2})\.(\d{1,3}),(\d+):(\d{2}):(\d{2})\.(\d{1,3}),", re.MULTILINE
+)
+# A last cue may run this many seconds past the video (an end card), and must
+# reach this share of it: end credits rarely take a quarter of the runtime.
+TIMING_OVERRUN_S, TIMING_MIN_COVER = 30, 0.75
+
+
+def cue_times(text: str, suffix: str) -> list[tuple[float, float]]:
+    """(start, end) seconds of each cue of an SRT/VTT or ASS/SSA subtitle."""
+
+    def seconds(h: str, m: str, s: str, frac: str) -> float:
+        return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(frac) / 10 ** len(frac)
+
+    pattern = ASS_TIME if suffix in (".ass", ".ssa") else SRT_TIME
+    return [(seconds(*cue[:4]), seconds(*cue[4:])) for cue in pattern.findall(text)]
+
+
+def timing_problem(cues: list[tuple[float, float]], runtime: float) -> str | None:
+    """Why a subtitle's cues do not fit a video of runtime seconds, or None.
+
+    Catches the wrong cut or frame rate (cues past the end, or stopping early),
+    not a constant offset: that needs the audio (Bazarr's subsync).
+    """
+    if not cues:
+        return "no timed cues"
+    end = max(stop for _, stop in cues)
+    if end > runtime + TIMING_OVERRUN_S:
+        return f"last cue at {end / 60:.1f} min, video {runtime / 60:.1f} min"
+    if end < TIMING_MIN_COVER * runtime:
+        return f"cues stop at {end / runtime:.0%} of the video"
+    return None
+
+
+def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[str]:
+    """Sidecar subtitles (relative to root) whose cues do not fit their video's runtime.
+
+    runtimes maps host video paths to seconds. A sidecar belongs to the video
+    whose file stem its name starts with; forced sidecars only cover some lines.
+    """
+    stems: dict[str, list[tuple[str, float]]] = {}
+    for path, runtime in runtimes.items():
+        stems.setdefault(os.path.dirname(path), []).append((Path(path).stem + ".", runtime))
+    found = []
+    for path in sidecar_subtitles(root):
+        name = os.path.basename(path)
+        runtime = next((r for stem, r in stems.get(os.path.dirname(path), []) if name.startswith(stem)), None)
+        if runtime is None or "forced" in name.lower().split(".")[-3:]:
+            continue
+        with open(path, "rb") as f:
+            problem = timing_problem(
+                cue_times(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower()), runtime
+            )
+        if problem:
+            found.append(f"{os.path.relpath(path, root)} -- {problem}")
+    return sorted(found)
+
+
 # --- Decode check -----------------------------------------------------------
 
 
@@ -830,6 +893,16 @@ def audit(args: argparse.Namespace) -> None:
         "hi_sidecars",
         "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
         [f"{path} -- {marked} of {total} cues" for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA)],
+        args.limit,
+    )
+    runtimes = {
+        host_path(p): t / 1e7 for p, t in conn.execute("select Path, RunTimeTicks from items where RunTimeTicks > 0")
+    }
+    print_section(
+        "subtitle_timing",
+        "Sidecar subtitles whose cues run past the video or stop well before its end"
+        " (wrong cut or frame rate; a constant offset needs Bazarr's subsync)",
+        subtitle_timing(HOST_MEDIA, runtimes),
         args.limit,
     )
     coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE))

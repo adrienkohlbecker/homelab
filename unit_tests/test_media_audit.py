@@ -11,7 +11,7 @@ audit = load_repo_module("roles/media_tools/files/media_audit.py", name="media_a
 
 SCHEMA = """
 create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
-  TotalBitrate integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
+  TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer, SeriesName text,
   ProductionYear integer, IsVirtualItem integer default 0);
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
@@ -340,3 +340,31 @@ def test_unflagged_hi_subtitles_skips_named_and_normal_files(tmp_path: Path) -> 
     (show / "e1.en.sdh.srt").write_text(hi_text, encoding="utf-8")
     (show / "e1.fr.srt").write_text(srt(["Bonjour."] * 100), encoding="utf-8")
     assert audit.unflagged_hi_subtitles(str(tmp_path)) == [("TV/Show/e1.en.srt", 20, 100)]
+
+
+def test_cue_times_reads_srt_vtt_and_ass() -> None:
+    assert audit.cue_times("1\r\n01:02:03,500 --> 01:02:04,250\r\nHi\r\n", ".srt") == [(3723.5, 3724.25)]
+    assert audit.cue_times("WEBVTT\n\n00:01.000 --> 00:02.500\nYes\n", ".vtt") == [(1.0, 2.5)]
+    ass = "[Events]\nDialogue: 0,0:00:01.50,0:00:02.00,Default,,0,0,0,,Hey\n"
+    assert audit.cue_times(ass, ".ass") == [(1.5, 2.0)]
+
+
+def test_timing_problem_flags_wrong_cut_or_frame_rate() -> None:
+    assert audit.timing_problem([(10, 2500)], 2600) is None
+    assert audit.timing_problem([(10, 2700)], 2600) == "last cue at 45.0 min, video 43.3 min"
+    assert audit.timing_problem([(10, 1300)], 2600) == "cues stop at 50% of the video"
+    assert audit.timing_problem([], 2600) == "no timed cues"
+
+
+def test_subtitle_timing_matches_sidecars_to_their_video(tmp_path: Path) -> None:
+    show = tmp_path / "TV" / "Show"
+    show.mkdir(parents=True)
+    late = "1\n00:50:00,000 --> 00:50:02,000\nLate\n"
+    (show / "e1.en.srt").write_text(late)
+    (show / "e1.en.forced.srt").write_text(late)
+    (show / "e2.fr.srt").write_text("1\n00:40:00,000 --> 00:40:02,000\nOk\n")
+    (show / "orphan.en.srt").write_text(late)
+    runtimes = {str(show / "e1.mkv"): 2400.0, str(show / "e2.mkv"): 2600.0}
+    assert audit.subtitle_timing(str(tmp_path), runtimes) == [
+        "TV/Show/e1.en.srt -- last cue at 50.0 min, video 40.0 min"
+    ]
