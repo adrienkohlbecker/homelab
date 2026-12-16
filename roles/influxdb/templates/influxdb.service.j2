@@ -28,6 +28,10 @@ SyslogIdentifier=%N
 
 # UTC is deliberate for consistent metric, storage, and log timestamps.
 
+# The startup probe that gates --sdnotify=healthy polls /ready, not /health:
+# /health passes as soon as influxd writes its PID file, before migrations and
+# shard loading finish, while /ready answers 503 until startup completes.
+
 ExecStartPre=/bin/rm -f %t/%n.ctr-id
 ExecStart=/usr/bin/podman run \
     --cidfile=%t/%n.ctr-id \
@@ -59,7 +63,7 @@ ExecStart=/usr/bin/podman run \
     --network homeassistant \
     --publish 127.0.0.1:{{ service_ports.influxdb }}:8086/tcp \
     --health-cmd         {{ "http://localhost:8086/health" | podman_health_curl }} \
-    --health-startup-cmd {{ "http://localhost:8086/health" | podman_health_curl }} \
+    --health-startup-cmd {{ "http://localhost:8086/ready" | podman_health_curl }} \
     --health-startup-interval "1s" \
     --health-startup-timeout "5s" \
     --health-start-period "30s" \
