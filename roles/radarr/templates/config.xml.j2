@@ -12,7 +12,12 @@
   <AuthenticationMethod>External</AuthenticationMethod>
   <Branch>master</Branch>
   <SslCertPath></SslCertPath>
+  <SslKeyPath></SslKeyPath>
   <SslCertPassword></SslCertPassword>
   <InstanceName>Radarr</InstanceName>
   <AuthenticationRequired>Enabled</AuthenticationRequired>
+{# Radarr persists both on startup. An empty AllowedHosts accepts any Host
+   header, which podman peers reaching radarr.dns.podman rely on. #}
+  <AllowedHosts></AllowedHosts>
+  <TrustedNetworks></TrustedNetworks>
 </Config>
