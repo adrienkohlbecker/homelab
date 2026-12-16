@@ -45,7 +45,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 import yaml
 
@@ -56,6 +56,8 @@ CONFIG = "/etc/media_audit.json"
 # Findings the operator reviewed and keeps (load_accepted); edited by hand on the host.
 ACCEPTED = "/etc/media_audit_accepted.json"
 DECODE_CACHE = "/var/lib/media_audit/decode.json"
+# Titles media_language changed the metadata language of but has not refreshed yet.
+METADATA_PENDING = "/var/lib/media_audit/metadata_pending.json"
 # Jellyfin, Sonarr and Radarr all bind the host's media tree at /media.
 CONTAINER_MEDIA, HOST_MEDIA = "/media/", "/mnt/media/"
 FFPROBE = ["podman", "exec", "jellyfin", "/usr/lib/jellyfin-ffmpeg/ffprobe"]
@@ -467,6 +469,50 @@ def metadata_language_findings(
         if actual != expected:
             lines.append(f"{name}: Jellyfin {language}{'' if actual else ' (unmapped)'}, Sonarr/Radarr {arr_name}")
     return sorted(lines)
+
+
+class Retitle(NamedTuple):
+    """A movie or series whose metadata media_language moves to its original language."""
+
+    item_id: str
+    name: str
+    language: str
+    country: str | None  # None: keep the item's own
+
+
+def metadata_targets(
+    rows: Iterable[tuple[str, str, str, str | None, str | None]], languages: dict[str, str], pending: set[str]
+) -> list[Retitle]:
+    """Movies and series whose metadata language is not their original language, when that one is listed.
+
+    rows hold (Id, Name, OriginalLanguage, PreferredMetadataLanguage,
+    PreferredMetadataCountryCode); languages maps an ISO 639-1 code to the
+    country to set where the item has none. Ids in pending had their
+    language set by a run that stopped before the refresh, so they stay
+    targets until one finishes.
+    """
+    targets = []
+    for item_id, name, original, language, country in rows:
+        original = (original or "").lower()
+        if original not in languages or ((language or "").lower() == original and item_id not in pending):
+            continue
+        targets.append(Retitle(item_id, name, original, None if country else languages[original]))
+    return sorted(targets, key=lambda target: target.name)
+
+
+def metadata_rows(conn: sqlite3.Connection) -> list[tuple[str, str, str, str | None, str | None]]:
+    return conn.execute(
+        """select Id, Name, OriginalLanguage, PreferredMetadataLanguage, PreferredMetadataCountryCode
+           from BaseItems where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0"""
+    ).fetchall()
+
+
+def load_metadata_pending(path: str) -> set[str]:
+    try:
+        with open(path) as f:
+            return set(json.load(f))
+    except FileNotFoundError:
+        return set()
 
 
 # --- Subtitle policy ------------------------------------------------------------
@@ -980,7 +1026,18 @@ def bazarr_profile_findings(
 # --- Sonarr / Radarr --------------------------------------------------------
 
 
-def load_config() -> dict[str, str]:
+class Config(TypedDict):
+    """/etc/media_audit.json, as the media_tools role writes it."""
+
+    sonarr: str  # API base URLs
+    radarr: str
+    jellyfin: str
+    bazarr: str
+    jellyfin_api_key: str  # the name of the key, read from Jellyfin's database
+    metadata_languages: NotRequired[dict[str, str]]  # ISO 639-1 code -> metadata country
+
+
+def load_config() -> Config:
     with open(CONFIG) as config:
         return json.load(config)
 
@@ -1008,7 +1065,7 @@ def arr_get(service: str, base: str, path: str) -> Any:
     return arr_request(service, base, path)
 
 
-def jellyfin_request(config: dict[str, str], path: str, method: str = "GET", body: Any = None) -> Any:
+def jellyfin_request(config: Config, path: str, method: str = "GET", body: Any = None) -> Any:
     """Call the Jellyfin API with the configured API key, read from its database."""
     with sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True) as conn:
         row = conn.execute("select AccessToken from ApiKeys where Name = ?", (config["jellyfin_api_key"],)).fetchone()
@@ -1057,7 +1114,7 @@ class ArrLibrary:
         }
 
     @classmethod
-    def fetch(cls, urls: dict[str, str]) -> ArrLibrary:
+    def fetch(cls, urls: Config) -> ArrLibrary:
         sonarr, radarr = urls["sonarr"], urls["radarr"]
         series = arr_get("sonarr", sonarr, "/series")
         episode_files = [
@@ -1914,7 +1971,7 @@ def journal_history(since: str) -> dict[str, list[str]]:
 class Context:
     """What checks share: the database, the arguments, the config, and results several sections read."""
 
-    def __init__(self, conn: sqlite3.Connection, args: argparse.Namespace, config: dict[str, str]):
+    def __init__(self, conn: sqlite3.Connection, args: argparse.Namespace, config: Config):
         self.conn, self.args, self.config = conn, args, config
         self._shared: dict[str, tuple[Any, Exception | None]] = {}
 
@@ -1995,6 +2052,12 @@ def metadata_language_check(ctx: Context) -> list[str]:
     return metadata_language_findings(titles, ctx.arr.original_language)
 
 
+def metadata_pending_check(ctx: Context) -> list[str]:
+    languages = ctx.config.get("metadata_languages") or {}
+    targets = metadata_targets(metadata_rows(ctx.conn), languages, load_metadata_pending(METADATA_PENDING))
+    return [f"{target.name}: original {target.language}" for target in targets]
+
+
 def playback_settings(conn: sqlite3.Connection) -> list[str]:
     """Each Jellyfin user's track-selection settings, which decide what plays when a file's flags do not."""
 
@@ -2044,6 +2107,8 @@ CHECKS: list[Check] = [
           lambda ctx: ctx.language["unmapped_language"], full=True),
     Check("original_language_mismatch", "Jellyfin original language differs from Sonarr/Radarr"
                                         " (fix the TMDB match in Jellyfin or the arr)", metadata_language_check),
+    Check("metadata_language_pending", "Titles whose Jellyfin metadata is not yet in their original language"
+                                       " (media_language --apply)", metadata_pending_check),
     Check("episode_count", "Release name numbers more or fewer episodes than Sonarr files it as"
                            " (a double filed as single, or the reverse)",
           lambda ctx: episode_count_findings(ctx.sonarr[0])),

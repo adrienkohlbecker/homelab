@@ -21,10 +21,12 @@ def test_metadata_targets_pick_listed_languages_not_yet_applied() -> None:
         ("d", "Bref", "FR", "en", "BE"),  # keeps its own country
         ("e", "Unknown", None, None, None),
     ]
-    assert language.metadata_targets(rows, {"fr": "FR"}) == [
-        language.Retitle("d", "Bref", "fr", None),
-        language.Retitle("a", "Purple Noon", "fr", "FR"),
+    assert audit.metadata_targets(rows, {"fr": "FR"}, set()) == [
+        audit.Retitle("d", "Bref", "fr", None),
+        audit.Retitle("a", "Purple Noon", "fr", "FR"),
     ]
+    # A run that set the language but stopped before the refresh left b pending.
+    assert audit.Retitle("b", "Parlement", "fr", "FR") in audit.metadata_targets(rows, {"fr": "FR"}, {"b"})
 
 
 @pytest.fixture
@@ -68,17 +70,18 @@ def jellyfin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str,
         return None
 
     monkeypatch.setattr(audit, "JELLYFIN_DB", str(db))
+    monkeypatch.setattr(audit, "METADATA_PENDING", str(tmp_path / "pending.json"))
     monkeypatch.setattr(audit, "jellyfin_request", request)
     return calls
 
 
 def test_run_changes_nothing_without_apply(jellyfin: list[tuple[str, str, Any]]) -> None:
-    assert language.run({"metadata_languages": {"fr": "FR"}}, apply=False) == 1
+    assert language.run({"metadata_languages": {"fr": "FR"}}, apply=False) == (1, 0)
     assert jellyfin == []
 
 
 def test_run_posts_the_whole_item_then_refreshes(jellyfin: list[tuple[str, str, Any]]) -> None:
-    assert language.run({"metadata_languages": {"fr": "FR"}}, apply=True) == 1
+    assert language.run({"metadata_languages": {"fr": "FR"}}, apply=True) == (1, 0)
     item = {"Id": "m1", "Name": "Purple Noon", "Overview": "Tom Ripley"}
     assert [(path.split("?")[0], method, body) for path, method, body in jellyfin] == [
         ("/Users", "GET", None),
@@ -92,5 +95,30 @@ def test_run_posts_the_whole_item_then_refreshes(jellyfin: list[tuple[str, str, 
 
 
 def test_run_without_listed_languages_does_nothing(jellyfin: list[tuple[str, str, Any]]) -> None:
-    assert language.run({}, apply=True) == 0
+    assert language.run({}, apply=True) == (0, 0)
     assert jellyfin == []
+
+
+def test_run_resumes_a_title_whose_refresh_failed(
+    jellyfin: list[tuple[str, str, Any]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(*_args: Any) -> None:
+        raise OSError("HTTP Error 500")
+
+    config: Any = {"metadata_languages": {"fr": "FR"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(language, "retitle", fail)
+        assert language.run(config, apply=True) == (1, 1)
+    assert audit.load_metadata_pending(str(tmp_path / "pending.json")) == {"m1"}
+    # Jellyfin now has the language; the pending record keeps the title a target until its refresh runs.
+    with sqlite3.connect(audit.JELLYFIN_DB) as db:
+        db.execute("update BaseItems set PreferredMetadataLanguage = 'fr' where Id = 'm1'")
+    assert language.run(config, apply=True) == (1, 0)
+    assert audit.load_metadata_pending(str(tmp_path / "pending.json")) == set()
+    assert language.run(config, apply=True) == (0, 0)
+
+
+def test_run_needs_an_administrator(jellyfin: list[tuple[str, str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(audit, "jellyfin_request", lambda *_args: [{"Id": "u0", "Policy": {"IsAdministrator": False}}])
+    with pytest.raises(RuntimeError, match="no administrator"):
+        language.run({"metadata_languages": {"fr": "FR"}}, apply=True)

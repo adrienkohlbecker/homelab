@@ -1241,14 +1241,13 @@ def cmd_metadata(args: argparse.Namespace) -> None:
            where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0
              and coalesce(OriginalLanguage, '') = '' order by Name"""
     ).fetchall()
-    config = audit.load_config() if args.apply else {}
     for item_id, name in rows:
         print(name)
         if args.apply:
             # FullRefresh re-queries the providers; without replaceAllMetadata
             # Jellyfin only fills empty fields, so edited metadata survives.
             audit.jellyfin_request(
-                config,
+                audit.load_config(),
                 f"/Items/{item_id}/Refresh?metadataRefreshMode=FullRefresh&imageRefreshMode=Default"
                 "&replaceAllMetadata=false&replaceAllImages=false",
                 "POST",

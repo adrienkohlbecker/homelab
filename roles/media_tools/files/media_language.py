@@ -18,46 +18,11 @@ show up here until it is run with --apply.
 import argparse
 import os
 import sys
-from collections.abc import Iterable
-from typing import Any, NamedTuple
 
 import media_audit as audit
 
 
-class Retitle(NamedTuple):
-    item_id: str
-    name: str
-    language: str
-    country: str | None  # None: keep the item's own
-
-
-def metadata_targets(
-    rows: Iterable[tuple[str, str, str, str | None, str | None]], languages: dict[str, str]
-) -> list[Retitle]:
-    """Movies and series whose metadata language is not their original language, when that one is listed.
-
-    rows hold (Id, Name, OriginalLanguage, PreferredMetadataLanguage,
-    PreferredMetadataCountryCode); languages maps an ISO 639-1 code to the
-    country to set where the item has none.
-    """
-    targets = []
-    for item_id, name, original, language, country in rows:
-        original = (original or "").lower()
-        if original not in languages or (language or "").lower() == original:
-            continue
-        targets.append(Retitle(item_id, name, original, None if country else languages[original]))
-    return sorted(targets, key=lambda target: target.name)
-
-
-def jellyfin_rows(path: str) -> list[tuple[str, str, str, str | None, str | None]]:
-    conn = audit.connect(path)
-    return conn.execute(
-        """select Id, Name, OriginalLanguage, PreferredMetadataLanguage, PreferredMetadataCountryCode
-           from BaseItems where (Type like '%.Movie' or Type like '%.Series') and IsVirtualItem = 0"""
-    ).fetchall()
-
-
-def retitle(config: dict[str, Any], target: Retitle, user_id: str) -> None:
+def retitle(config: audit.Config, target: audit.Retitle, user_id: str) -> None:
     # The update endpoint takes the whole item, as Jellyfin's metadata editor
     # sends it: a field missing from the body is cleared.
     item = audit.jellyfin_request(config, f"/Items/{target.item_id}?userId={user_id}")
@@ -78,21 +43,43 @@ def retitle(config: dict[str, Any], target: Retitle, user_id: str) -> None:
     )
 
 
-def run(config: dict[str, Any], apply: bool) -> int:
-    """Retitle every listed-language title not yet in its language; returns how many."""
-    targets = metadata_targets(jellyfin_rows(audit.JELLYFIN_DB), config.get("metadata_languages") or {})
-    user_id = None
+def admin_user_id(config: audit.Config) -> str:
+    """A Jellyfin administrator's id: an API key has no user, and the item endpoint needs one to answer."""
+    admins = [u["Id"] for u in audit.jellyfin_request(config, "/Users") if u["Policy"]["IsAdministrator"]]
+    if not admins:
+        raise RuntimeError("Jellyfin has no administrator to read items as")
+    return admins[0]
+
+
+def run(config: audit.Config, apply: bool) -> tuple[int, int]:
+    """Retitle every listed-language title not yet in its language; returns how many were listed and failed.
+
+    An item is recorded in audit.METADATA_PENDING from its language change
+    to its refresh, so a run interrupted between the two refreshes it next
+    time.
+    """
+    pending_path = audit.METADATA_PENDING
+    pending = audit.load_metadata_pending(pending_path)
+    languages = config.get("metadata_languages") or {}
+    targets = audit.metadata_targets(audit.metadata_rows(audit.connect(audit.JELLYFIN_DB)), languages, pending)
+    user_id, failed = None, 0
     for target in targets:
         country = f", country {target.country}" if target.country else ""
-        print(f"{target.name}: metadata in {target.language}{country}" + ("" if apply else " (dry run)"))
+        print(f"{target.name}: metadata in {target.language}{country}" + ("" if apply else " (dry run)"), flush=True)
         if not apply:
             continue
-        if user_id is None:
-            # An API key has no user, and the item endpoint needs one to answer.
-            users = audit.jellyfin_request(config, "/Users")
-            user_id = next(u["Id"] for u in users if u["Policy"]["IsAdministrator"])
-        retitle(config, target, user_id)
-    return len(targets)
+        user_id = user_id or admin_user_id(config)
+        audit.save_json_atomic(pending_path, sorted(pending | {target.item_id}))
+        try:
+            retitle(config, target, user_id)
+        except (OSError, RuntimeError) as error:  # urllib's HTTPError and URLError are OSErrors
+            print(f"    failed: {error}")
+            failed += 1
+            pending.add(target.item_id)
+            continue
+        pending.discard(target.item_id)
+        audit.save_json_atomic(pending_path, sorted(pending))
+    return len(targets), failed
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -105,8 +92,8 @@ def main() -> int:
     args = parse_args(sys.argv[1:])
     if os.geteuid() != 0:
         sys.exit("media_language: run as root (it reads the Jellyfin database and its API key)")
-    run(audit.load_config(), args.apply)
-    return 0
+    _listed, failed = run(audit.load_config(), args.apply)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
