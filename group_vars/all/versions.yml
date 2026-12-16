@@ -105,15 +105,15 @@ gitea_release:
 # constant plus the URL and sha256 for every arch in lockstep, then re-apply;
 # the unit's next restart picks up the new binary. ansible_architecture
 # (x86_64 / aarch64) keys map onto upstream's amd64 / arm64 asset names. The
-# sha256s were computed from the published binaries on 2026-06-10.
-gitlab_runner_version: "19.0.1"  # 2026-06-01
+# sha256s match the release's release.sha256 manifest (checked 2026-12-16).
+gitlab_runner_version: "19.6.2"  # 2026-12-03
 gitlab_runner_archive:
   x86_64:
-    url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.0.1/binaries/gitlab-runner-linux-amd64"
-    sha256: "972a2bebaf940a767ac022bfebbc9df077388a85fbf1b6cf3d19eb981d5a92b6"
+    url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.6.2/binaries/gitlab-runner-linux-amd64"
+    sha256: "2288d49607e3593ca2494c2e790d13d5bdfe52da9f7be2526269e801d5691e4c"
   aarch64:
-    url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.0.1/binaries/gitlab-runner-linux-arm64"
-    sha256: "fd2d07bf3ee40b495cf0affa46257407dbba9c18e46d6a91001dee938d8b10ac"
+    url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.6.2/binaries/gitlab-runner-linux-arm64"
+    sha256: "f5c16c4b965b87b0a1ca87f677c076cb76b2e98538597d2b0d5ff4c32582f91b"
 
 # Amazon CloudWatch agent baked into the AWS qemu-host AMI for host memory,
 # swap, and CPU metrics (packer/aws/files/cloudwatch_agent.json). Versioned

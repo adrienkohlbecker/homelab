@@ -29,9 +29,10 @@ Restart=always
 RestartSec=5
 RestartSteps=6
 RestartMaxDelaySec=10min
-# SIGQUIT drains to shutdown_timeout; systemd kills only after that bound.
+# SIGQUIT drains to shutdown_timeout; systemd kills only after that bound,
+# plus up to 60s the runner waits on an open job request, plus margin.
 KillSignal=SIGQUIT
-TimeoutStopSec=1860
+TimeoutStopSec=1920
 
 [Install]
 WantedBy=multi-user.target
