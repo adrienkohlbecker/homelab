@@ -37,3 +37,8 @@ f3472b8e9f5259181e5ff4c9197f300608d16668:group_vars/test.yml:gitlab-runner-authe
 
 # Vagrant's published insecure key.
 dfb80cb9d21bcc8492cc31813dce57c45fed63f4:packer/vagrant.key:private-key:1
+
+# Bazarr plex.encryption_key captured from a throwaway local 1.6.3 container
+# while regenerating the config template; never protected a stored token and
+# rotated to a vaulted value in the next commit.
+ac8de3ea037bd842d07e70342ef23cfa45e7d0eb:roles/bazarr/templates/config.yaml.j2:generic-api-key:207

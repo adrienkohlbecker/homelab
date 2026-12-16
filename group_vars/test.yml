@@ -240,6 +240,7 @@ seerr_smtp_username: changeme
 seerr_smtp_password: changeme
 bazarr_api_key: changeme
 bazarr_flask_secret_key: changeme
+bazarr_plex_encryption_key: changeme
 bazarr_opensubtitles_com_username: changeme
 bazarr_opensubtitles_com_password: changeme
 nexus_encryption_key: changeme
