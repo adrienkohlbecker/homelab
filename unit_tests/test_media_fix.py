@@ -101,6 +101,12 @@ def test_remux_problem_needs_every_stream_and_frame() -> None:
     assert fix.remux_problem(old, probe(old.streams, packets=998), 0) == "video packets 1000 -> 998"
     assert fix.remux_problem(old, probe(old.streams, packets=998), 2) is None
     assert fix.remux_problem(old, probe(old.streams, duration=590.0), 0) == "duration 600.00 -> 590.00"
+    # Dropped subtitles must be exactly the ones missing.
+    assert fix.remux_problem(old, probe({"video": 1, "audio": 2}), 0, dropped_subtitles=1) is None
+    assert fix.remux_problem(old, probe(old.streams), 0, dropped_subtitles=1) == (
+        "streams {'video': 1, 'audio': 2, 'subtitle': 1} -> {'video': 1, 'audio': 2, 'subtitle': 1},"
+        " expected {'video': 1, 'audio': 2}"
+    )
 
 
 def test_language_args_tags_only_untagged_tracks() -> None:
@@ -522,3 +528,167 @@ def test_cmd_metadata_refreshes_items_without_an_original_language(
     fix.cmd_metadata(argparse.Namespace(apply=True))
     assert [path.split("?")[0] for path, _method in calls] == ["/Items/m2/Refresh", "/Items/s1/Refresh"]
     assert all("replaceAllMetadata=false" in path and method == "POST" for path, method in calls)
+
+
+def stream(language: str, *flags: str, path: str = "") -> Any:
+    return audit.Stream(
+        2 if language.startswith("sub:") else 0, language.removeprefix("sub:"), "default" in flags,
+        "forced" in flags, bool(path), False, path,
+    )  # fmt: skip
+
+
+def item(path: str, audio: str, *subs: Any) -> Any:
+    return audit.PolicyItem("Show", path, audio, [stream(audio), *subs])
+
+
+def bazarr_title(endpoint: str, id: int, path: str, profile: int | None = 1) -> Any:
+    return fix.BazarrTitle(
+        endpoint, {"/series": "seriesid", "/movies": "radarrid"}[endpoint], id, f"t{id}", path, profile
+    )
+
+
+def test_french_titles_need_every_item_to_play_french() -> None:
+    items = [
+        item("/media/TV/Bref/S01/e1.mkv", "fre"),
+        item("/media/TV/Bref/S01/e2.mkv", "fre"),
+        item("/media/TV/Mixed/e1.mkv", "fre"),
+        item("/media/TV/Mixed/e2.mkv", "eng"),
+        item("/media/Movies/Film/film.mkv", "fre"),
+        item("/media/Movies/Film/film-extra.mkv", "eng"),
+    ]
+    titles = [
+        bazarr_title("/series", 1, "/media/TV/Bref"),
+        bazarr_title("/series", 2, "/media/TV/Mixed"),
+        bazarr_title("/series", 3, "/media/TV/Bre"),  # a prefix of another series' path
+        bazarr_title("/movies", 4, "/media/Movies/Film/film.mkv"),
+    ]
+    french, notes = fix.french_titles(titles, items)
+    assert [t.id for t in french] == [1, 4]
+    assert notes == ["t2: 1 of 2 items play French; Bazarr profile left alone"]
+
+
+def test_assign_bazarr_profile_checks_bazarr_took_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Any]] = []
+    profiles = {1: 1, 2: 1, 7: 1}
+
+    def bazarr(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+        calls.append((method, path, body))
+        if method == "POST":
+            for id in body.get("seriesid", body.get("radarrid")):
+                profiles[id] = int(body["profileid"][0]) if id != 2 else 1  # Bazarr ignores series 2
+            return None
+        return {"data": [{"title": f"t{id}", "profileId": profiles[id]} for id in (1, 2, 7) if f"={id}" in path]}
+
+    monkeypatch.setattr(audit, "bazarr_request", bazarr)
+    fix.assign_bazarr_profile("b", [bazarr_title("/series", 1, "x"), bazarr_title("/movies", 7, "y")], 5)
+    assert calls == [
+        ("POST", "/series", {"seriesid": [1], "profileid": ["5"]}),
+        ("GET", "/series?seriesid%5B%5D=1", None),
+        ("POST", "/movies", {"radarrid": [7], "profileid": ["5"]}),
+        ("GET", "/movies?radarrid%5B%5D=7", None),
+    ]
+    with pytest.raises(RuntimeError, match="kept its old profile on t2"):
+        fix.assign_bazarr_profile("b", [bazarr_title("/series", 2, "x")], 5)
+
+
+def test_english_track_ids() -> None:
+    info = {
+        "tracks": [
+            {"id": 0, "type": "video", "properties": {"language": "eng"}},
+            {"id": 1, "type": "subtitles", "properties": {"language": "fre"}},
+            {"id": 2, "type": "subtitles", "properties": {"language": "eng"}},
+            {"id": 3, "type": "subtitles", "properties": {"language": "eng"}},
+            {"id": 4, "type": "subtitles", "properties": {}},
+        ]
+    }
+    assert fix.english_track_ids(info) == [2, 3]
+
+
+@pytest.fixture
+def french_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A French series item with an English sidecar and embedded English track, behind fake Bazarr and mkvmerge."""
+    media, backups = tmp_path / "media", tmp_path / "backups"
+    episode = media / "TV/Bref/e1.mkv"
+    episode.parent.mkdir(parents=True)
+    episode.write_bytes(b"mkv")
+    sidecar = episode.with_name("e1.en.srt")
+    sidecar.write_text("1\n")
+    state: dict[str, Any] = {"events": [], "episode": episode, "sidecar": sidecar, "backups": backups}
+    items = [
+        item(
+            "/media/TV/Bref/e1.mkv", "fre",
+            stream("sub:eng", path="/media/TV/Bref/e1.en.srt"), stream("sub:eng"), stream("sub:fre", path="/x.fr.srt"),
+        ),
+    ]  # fmt: skip
+
+    def bazarr(base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+        if path == "/system/languages/profiles":
+            return [{"profileId": 1, "name": "English French"}, {"profileId": 2, "name": "French"}]
+        if method == "POST":
+            state["events"].append(("bazarr", body))
+            return None
+        if path.startswith("/series?seriesid"):
+            return {"data": [{"title": "Bref", "profileId": 2}]}
+        if path.startswith("/series"):
+            return {"data": [{"sonarrSeriesId": 9, "title": "Bref", "path": "/media/TV/Bref", "profileId": 1}]}
+        return {"data": []}
+
+    def remux(path: str, *args: Any) -> None:
+        state["events"].append(("remux", path, args[-3], args[-1]))  # apply, dropped tracks
+
+    monkeypatch.setattr(audit, "HOST_MEDIA", str(media) + "/")
+    monkeypatch.setattr(audit, "connect", lambda _db: None)
+    state["items"] = items
+    monkeypatch.setattr(audit, "policy_items", lambda _conn: iter(items))
+    monkeypatch.setattr(audit, "load_config", lambda: {"bazarr": "b"})
+    monkeypatch.setattr(audit, "bazarr_request", bazarr)
+    monkeypatch.setattr(fix, "SUBTITLE_BACKUPS", backups)
+    monkeypatch.setattr(
+        fix, "mkv", lambda *args: json.dumps({"container": {"type": "Matroska"}, "tracks": [
+            {"id": 2, "type": "subtitles", "properties": {"language": "fre"}},
+            {"id": 3, "type": "subtitles", "properties": {"language": "eng"}},
+        ]})
+    )  # fmt: skip
+    monkeypatch.setattr(fix, "remux_one", remux)
+    return state
+
+
+def drop_args(apply: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        paths=[], bazarr_profile="French", allow_packet_delta=0, allow_warnings=False, apply=apply
+    )
+
+
+def test_cmd_drop_english_subs_changes_nothing_without_apply(french_library: dict[str, Any]) -> None:
+    fix.cmd_drop_english_subs(drop_args(apply=False))
+    assert french_library["sidecar"].exists()
+    assert french_library["events"] == [("remux", "/media/TV/Bref/e1.mkv", False, [3])]
+
+
+def test_cmd_drop_english_subs_sets_bazarr_first_and_keeps_sidecars(french_library: dict[str, Any]) -> None:
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    assert french_library["events"] == [
+        ("bazarr", {"seriesid": [9], "profileid": ["2"]}),
+        ("remux", "/media/TV/Bref/e1.mkv", True, [3]),
+    ]
+    assert not french_library["sidecar"].exists()
+    assert (french_library["backups"] / "TV/Bref/e1.en.srt").read_text() == "1\n"
+
+
+def test_cmd_drop_english_subs_needs_the_bazarr_profile(french_library: dict[str, Any]) -> None:
+    args = drop_args(apply=True)
+    args.bazarr_profile = "Français"
+    with pytest.raises(RuntimeError, match='no language profile named "Français"'):
+        fix.cmd_drop_english_subs(args)
+    assert french_library["sidecar"].exists()
+    assert french_library["events"] == []
+
+
+def test_cmd_drop_english_subs_skips_titles_bazarr_keeps_english(
+    french_library: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    french_library["items"].append(item("/media/TV/Bref/e2.mkv", "eng"))  # an English episode
+    fix.cmd_drop_english_subs(drop_args(apply=True))
+    assert french_library["events"] == []
+    assert french_library["sidecar"].exists()
+    assert "0 items changed, 1 skipped, 0 failed" in capsys.readouterr().out

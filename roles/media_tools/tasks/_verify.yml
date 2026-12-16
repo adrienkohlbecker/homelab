@@ -34,6 +34,27 @@
   tags:
     - media_tools
 
+# media_fix drop_english_subs removes subtitle tracks by inverted id list.
+- name: Drop one subtitle track by id
+  shell:
+    cmd: |
+      set -euo pipefail
+      mkvmerge --quiet -o /tmp/media_tools_verify_two.mkv --language 0:eng /tmp/media_tools_verify.srt --language 0:fre /tmp/media_tools_verify.srt
+      mkvmerge --quiet -o /tmp/media_tools_verify_drop.mkv --subtitle-tracks "!0" /tmp/media_tools_verify_two.mkv
+      mkvmerge -J /tmp/media_tools_verify_drop.mkv
+    executable: /bin/bash
+  register: media_tools_verify_drop
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Only the French subtitle survived
+  assert:
+    that:
+      - (media_tools_verify_drop.stdout | from_json).tracks | map(attribute='properties.language') | list == ['fre']
+  tags:
+    - media_tools
+
 - name: Media_audit starts under the host python
   command: /usr/local/sbin/media_audit --help
   register: media_tools_verify_help

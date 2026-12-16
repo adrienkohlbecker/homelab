@@ -40,6 +40,12 @@ source.
              Unmonitored items are skipped unless --monitor (unmonitoring may
              be deliberate).
   rescan     ask Sonarr, Radarr, Jellyfin, and Bazarr to rescan after changes
+  drop_english_subs
+             remove English subtitles from items playing French audio: their
+             series or movie gets Bazarr's French-only profile first (so Bazarr
+             does not fetch English again), English sidecars move under
+             /var/lib/media_audit/subtitle_backups, and embedded English
+             tracks are remuxed out (verified like remux)
   users      set every Jellyfin user to original-language audio
   metadata   refresh movies and series Jellyfin has no original language for
 """
@@ -53,6 +59,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -271,14 +278,18 @@ def probe_file(path: str) -> Probe:
     return Probe(counts, int(video["nb_read_packets"]), float(data["format"]["duration"]))
 
 
-def remux_problem(old: Probe, new: Probe, packet_delta: int) -> str | None:
+def remux_problem(old: Probe, new: Probe, packet_delta: int, dropped_subtitles: int = 0) -> str | None:
     """Why a remux lost something, or None.
 
-    Every stream and video frame must survive. Durations may differ slightly:
-    Matroska's includes the audio's tail.
+    Every stream but the dropped subtitles and every video frame must survive.
+    Durations may differ slightly: Matroska's includes the audio's tail.
     """
-    if old.streams != new.streams:
-        return f"streams {old.streams} -> {new.streams}"
+    expected = collections.Counter(old.streams)
+    expected["subtitle"] -= dropped_subtitles
+    if +expected != collections.Counter(new.streams):
+        return f"streams {old.streams} -> {new.streams}" + (
+            f", expected {dict(+expected)}" if dropped_subtitles else ""
+        )
     if abs(old.video_packets - new.video_packets) > packet_delta:
         return f"video packets {old.video_packets} -> {new.video_packets}"
     if abs(old.duration - new.duration) >= 3:
@@ -334,26 +345,31 @@ def remux_one(
     packet_delta: int,
     apply: bool,
     allow_warnings: bool = False,
+    drop_subtitles: list[int] | None = None,
 ) -> None:
+    """Remux path into Matroska, replacing it only once every stream (but drop_subtitles, mkvmerge track ids) survived."""
     source = Path(audit.host_path(container_path(path)))
     identity = regular_file(source)
     target = source.with_suffix(".mkv")
     if target != source and target.exists():
         raise RuntimeError(f"{target} already exists")
     tags = language_args(json.loads(mkv("mkvmerge", "-J", str(source))), language) if language else []
-    plan = f"{source.name} -> {target.name}" + (f", {rate[0]}/{rate[1]} fps" if rate else "")
+    drop = ["--subtitle-tracks", "!" + ",".join(map(str, drop_subtitles))] if drop_subtitles else []
+    plan = source.name if target == source else f"{source.name} -> {target.name}"
+    plan += f", {rate[0]}/{rate[1]} fps" if rate else ""
     plan += f", {len(tags) // 2} untagged tracks tagged {language}" if tags else ""
+    plan += f", subtitle tracks {','.join(map(str, drop_subtitles))} dropped" if drop_subtitles else ""
     if not apply:
         print(f"would remux {plan}")
         return
     tmp = sibling_temp(source, ".remux.tmp")
     try:
-        mkvmerge_strict("--quiet", "-o", str(tmp), *tags, str(source), allow_warnings=allow_warnings)
+        mkvmerge_strict("--quiet", "-o", str(tmp), *tags, *drop, str(source), allow_warnings=allow_warnings)
         if rate:
             ns = default_duration_ns(rate)
             mkv("mkvpropedit", "--quiet", str(tmp), "--edit", "track:v1", "--set", f"default-duration={ns}")
         new = probe_file(container_path(str(tmp)))
-        problem = remux_problem(probe_file(container_path(str(source))), new, packet_delta)
+        problem = remux_problem(probe_file(container_path(str(source))), new, packet_delta, len(drop_subtitles or []))
         if problem:
             raise RuntimeError(f"{source.name}: {problem}; source kept")
         check_unchanged(source, identity)
@@ -837,6 +853,158 @@ def cmd_rescan(_args: argparse.Namespace) -> None:
 # item whose OriginalLanguage is known plays that language's track even when
 # the file flags a dub as default, and an item without one falls back to the
 # default flag (MediaSourceManager.SetDefaultAudioStreamIndex).
+# --- drop_english_subs ----------------------------------------------------------
+
+
+class BazarrTitle(NamedTuple):
+    """A Bazarr series or movie: its API endpoint and id field, and its container path."""
+
+    endpoint: str  # "/series" or "/movies"
+    id_field: str  # "seriesid" or "radarrid"
+    id: int
+    title: str
+    path: str
+    profile_id: int | None
+
+    def covers(self, item_path: str) -> bool:
+        return item_path == self.path if self.endpoint == "/movies" else item_path.startswith(self.path + "/")
+
+
+def bazarr_titles(base: str) -> list[BazarrTitle]:
+    series = audit.bazarr_request(base, "/series?start=0&length=-1")["data"]
+    movies = audit.bazarr_request(base, "/movies?start=0&length=-1")["data"]
+    return [
+        *(
+            BazarrTitle("/series", "seriesid", s["sonarrSeriesId"], s["title"], s["path"], s["profileId"])
+            for s in series
+        ),
+        *(BazarrTitle("/movies", "radarrid", m["radarrId"], m["title"], m["path"], m["profileId"]) for m in movies),
+    ]
+
+
+def bazarr_profile_id(base: str, name: str) -> int:
+    for profile in audit.bazarr_request(base, "/system/languages/profiles"):
+        if profile["name"] == name:
+            return profile["profileId"]
+    raise RuntimeError(
+        f'Bazarr has no language profile named "{name}": create it with French only in Settings > Languages'
+        " (notes: runbooks/bazarr_config.md), or pass --bazarr-profile"
+    )
+
+
+def french_titles(titles: list[BazarrTitle], items: list[audit.PolicyItem]) -> tuple[list[BazarrTitle], list[str]]:
+    """The Bazarr titles whose every item plays French audio, and notes on those only some of whose items do."""
+    french, notes = [], []
+    for title in titles:
+        plays = [audit.plays_french(item) for item in items if title.covers(item.path)]
+        if plays and all(plays):
+            french.append(title)
+        elif any(plays):
+            notes.append(f"{title.title}: {sum(plays)} of {len(plays)} items play French; Bazarr profile left alone")
+    return french, notes
+
+
+def assign_bazarr_profile(base: str, titles: list[BazarrTitle], profile: int) -> None:
+    """Give titles the Bazarr profile, checking Bazarr took it (its API ignores a body it cannot parse)."""
+    for endpoint, id_field in (("/series", "seriesid"), ("/movies", "radarrid")):
+        ids = [t.id for t in titles if t.endpoint == endpoint]
+        if not ids:
+            continue
+        audit.bazarr_request(base, endpoint, "POST", {id_field: ids, "profileid": [str(profile)] * len(ids)})
+        query = urllib.parse.urlencode({f"{id_field}[]": ids}, doseq=True)
+        stale = [
+            r["title"] for r in audit.bazarr_request(base, f"{endpoint}?{query}")["data"] if r["profileId"] != profile
+        ]
+        if stale:
+            raise RuntimeError(f"Bazarr kept its old profile on {', '.join(stale)}")
+
+
+def english_track_ids(info: dict[str, Any]) -> list[int]:
+    """mkvmerge ids of the English subtitle tracks in `mkvmerge -J` output."""
+    return [
+        t["id"]
+        for t in info["tracks"]
+        if t["type"] == "subtitles" and audit.normalise_language(t["properties"].get("language")) == "eng"
+    ]
+
+
+def archive_sidecar(path: Path, backup_root: Path, apply: bool) -> str:
+    """Move a sidecar subtitle under backup_root, at its path below the media root."""
+    rel = str(path.relative_to(audit.HOST_MEDIA)).lstrip("/")
+    if not apply:
+        return f"would move {path.name} to {backup_root}"
+    identity = regular_file(path)
+    backup = versioned_backup(backup_root / rel)
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    # The backups live on another dataset: copy, then remove the source only if it did not change meanwhile.
+    shutil.copy2(path, backup)
+    check_unchanged(path, identity)
+    path.unlink()
+    return f"moved {path.name} to {backup}"
+
+
+def drop_english(item: audit.PolicyItem, args: argparse.Namespace) -> None:
+    english = audit.english_subtitles(item)
+    for stream in english:
+        if stream.external:
+            print("    " + archive_sidecar(Path(audit.host_path(stream.path)), SUBTITLE_BACKUPS, args.apply))
+    if not any(not s.external for s in english):
+        return
+    host = audit.host_path(item.path)
+    info = json.loads(mkv("mkvmerge", "-J", host))
+    if info["container"]["type"] != "Matroska":
+        print(f"    embedded English left: {info['container']['type']}, not Matroska (media_fix remux first)")
+        return
+    ids = english_track_ids(info)
+    if ids:
+        print("    ", end="")
+        remux_one(item.path, None, None, args.allow_packet_delta, args.apply, args.allow_warnings, ids)
+
+
+def cmd_drop_english_subs(args: argparse.Namespace) -> None:
+    wanted = [container_path(p) for p in args.paths]
+    items = [
+        item
+        for item in audit.policy_items(audit.connect(audit.JELLYFIN_DB))
+        if not wanted or any(item.path.startswith(p) for p in wanted)
+    ]
+    base = audit.load_config()["bazarr"]
+    profile = bazarr_profile_id(base, args.bazarr_profile)
+    titles = bazarr_titles(base)
+    french, notes = french_titles(titles, items)
+    for note in notes:
+        print(note)
+    english_titles = [t for t in titles if t not in french]
+    # Bazarr first: an English subtitle it still wants would come back at its next search.
+    change = [t for t in french if t.profile_id != profile]
+    for title in change:
+        print(f"{title.title}: Bazarr profile {title.profile_id} -> {profile} ({args.bazarr_profile})")
+    if change and args.apply:
+        assign_bazarr_profile(base, change, profile)
+    failed = skipped = 0
+    targets = [item for item in items if audit.plays_french(item) and audit.english_subtitles(item)]
+    for item in targets:
+        print(item.path, flush=True)
+        keeper = next((t for t in english_titles if t.covers(item.path)), None)
+        if keeper:
+            # Bazarr would download English again for a title whose profile keeps it.
+            print(f"    skipped: Bazarr profile of {keeper.title} still wants English")
+            skipped += 1
+            continue
+        try:
+            drop_english(item, args)
+        except (RuntimeError, OSError) as error:
+            failed += 1
+            print(f"    failed: {error}")
+    done = len(targets) - skipped - failed
+    verb = "changed" if args.apply else "to change (rerun with --apply)"
+    print(f"{done} items {verb}, {skipped} skipped, {failed} failed")
+    if args.apply and targets:
+        print("then: media_fix rescan")
+    if failed:
+        sys.exit(1)
+
+
 ORIGINAL_AUDIO = {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}
 
 
@@ -946,6 +1114,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, Jellyfin, and Bazarr library rescans")
     rescan.set_defaults(func=cmd_rescan)
 
+    drop_english = sub.add_parser("drop_english_subs", help="remove English subtitles from French-audio items")
+    drop_english.add_argument("paths", nargs="*", help="path prefixes to limit the run (default: whole library)")
+    drop_english.add_argument(
+        "--bazarr-profile", default="French", help="Bazarr language profile for French-audio titles (default: French)"
+    )
+    drop_english.add_argument(
+        "--allow-packet-delta", type=int, default=0, help="tolerate this many dropped empty packets"
+    )
+    drop_english.add_argument("--allow-warnings", action="store_true", help="accept a remux mkvmerge warned about")
+    drop_english.set_defaults(func=cmd_drop_english_subs)
+
     users = sub.add_parser("users", help="set every Jellyfin user to original-language audio")
     users.set_defaults(func=cmd_users)
 
@@ -953,7 +1132,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     metadata.set_defaults(func=cmd_metadata)
 
     for command in (
-        tracks, fps, remux, dovi, subtitles, hi, replace_hi, redownload_subs, trickplay, redownload, users, metadata,
+        tracks, fps, remux, dovi, subtitles, hi, replace_hi, redownload_subs, trickplay, redownload, drop_english,
+        users, metadata,
     ):  # fmt: skip
         command.add_argument("--apply", action="store_true", help="make the changes (default: print the plan)")
     return parser.parse_args(argv)
