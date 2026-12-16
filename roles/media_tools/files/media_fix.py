@@ -586,6 +586,7 @@ def sonarr_targets(base: str, paths: set[str]) -> dict[tuple[int, int], list[dic
             if episode.get("episodeFileId") in files:
                 episode["file"] = files[episode["episodeFileId"]]
                 episode["seriesTitle"] = series["title"]
+                episode["seriesMonitored"] = series["monitored"]
                 targets.setdefault((series["id"], episode["seasonNumber"]), []).append(episode)
     return targets
 
@@ -607,24 +608,33 @@ def file_summary(file: dict[str, Any]) -> str:
 
 def cmd_redownload(args: argparse.Namespace) -> None:
     config = audit.load_config()
-    paths = {container_path(p) for p in args.paths} | set(audit_paths(args.from_audit))
+    paths = {container_path(p) for p in args.paths}
+    if args.from_audit:
+        paths |= set(audit_paths(args.from_audit))
     if not paths:
         sys.exit("no files given (paths or --from-audit)")
     sonarr, radarr = config["sonarr"], config["radarr"]
     found: set[str] = set()
 
-    for (_series_id, season), episodes in sorted(sonarr_targets(sonarr, paths).items()):
+    for (series_id, season), episodes in sorted(sonarr_targets(sonarr, paths).items()):
         found |= {e["file"]["path"] for e in episodes}
         numbers = sorted(e["episodeNumber"] for e in episodes)
+        series_monitored = episodes[0]["seriesMonitored"]
+        state = "" if series_monitored else ", series unmonitored"
+        state += "" if all(e["monitored"] for e in episodes) else ", episodes unmonitored"
         print(f"{episodes[0]['seriesTitle']} S{season:02d} E{','.join(map(str, numbers))}: "
-              f"{file_summary(episodes[0]['file'])}" + ("" if all(e["monitored"] for e in episodes) else ", unmonitored"))  # fmt: skip
+              f"{file_summary(episodes[0]['file'])}{state}")  # fmt: skip
         if not args.apply:
             continue
         if args.monitor:
+            if not series_monitored:
+                audit.arr_request("sonarr", sonarr, "/series/editor", "PUT", {"seriesIds": [series_id], "monitored": True})  # fmt: skip
             ids = [e["id"] for e in episodes]
             audit.arr_request("sonarr", sonarr, "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": True})
         else:
-            ids = [e["id"] for e in episodes if e["monitored"]]
+            # The arr searches unmonitored items when asked; skipping them keeps
+            # a deliberate unmonitor (series or episode) in force.
+            ids = [e["id"] for e in episodes if e["monitored"] and series_monitored]
             if not ids:
                 print("    unmonitored; skipped (--monitor to include)")
                 continue

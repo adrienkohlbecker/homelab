@@ -278,6 +278,56 @@ def test_cmd_redownload_subs_blacklists_bazarr_downloads_and_deletes_the_rest(
     ]  # fmt: skip
 
 
+@pytest.fixture
+def fake_sonarr(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
+    """Sonarr with a monitored and an unmonitored series, one tracked file each; returns the write calls."""
+    replies = {
+        "/series": [
+            {"id": 1, "title": "Kept", "path": "/media/TV/Kept", "monitored": True},
+            {"id": 2, "title": "Dropped", "path": "/media/TV/Dropped", "monitored": False},
+        ],
+        "/episodefile?seriesId=1": [{"id": 10, "path": "/media/TV/Kept/e1.avi"}],
+        "/episodefile?seriesId=2": [{"id": 20, "path": "/media/TV/Dropped/e1.avi"}],
+        "/episode?seriesId=1": [{"id": 100, "episodeFileId": 10, "seasonNumber": 1, "episodeNumber": 1, "monitored": True}],
+        "/episode?seriesId=2": [{"id": 200, "episodeFileId": 20, "seasonNumber": 1, "episodeNumber": 1, "monitored": True}],
+    }  # fmt: skip
+    calls: list[tuple[str, str, Any]] = []
+
+    def request(service: str, _base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+        if method != "GET":
+            calls.append((path, method, body))
+            return None
+        return replies.get(path, []) if service == "sonarr" else []
+
+    monkeypatch.setattr(audit, "load_config", lambda: {"sonarr": "s", "radarr": "r"})
+    monkeypatch.setattr(audit, "arr_request", request)
+    monkeypatch.setattr(audit, "arr_get", request)
+    return calls
+
+
+def redownload(apply: bool, monitor: bool = False) -> argparse.Namespace:
+    paths = ["/media/TV/Kept/e1.avi", "/media/TV/Dropped/e1.avi"]
+    return argparse.Namespace(paths=paths, from_audit=[], apply=apply, monitor=monitor)
+
+
+def test_cmd_redownload_skips_unmonitored_series(fake_sonarr: list[tuple[str, str, Any]]) -> None:
+    fix.cmd_redownload(redownload(apply=False))
+    assert fake_sonarr == []
+    fix.cmd_redownload(redownload(apply=True))
+    assert fake_sonarr == [("/command", "POST", {"name": "EpisodeSearch", "episodeIds": [100]})]
+
+
+def test_cmd_redownload_monitor_monitors_the_series_too(fake_sonarr: list[tuple[str, str, Any]]) -> None:
+    fix.cmd_redownload(redownload(apply=True, monitor=True))
+    assert fake_sonarr == [
+        ("/episode/monitor", "PUT", {"episodeIds": [100], "monitored": True}),
+        ("/command", "POST", {"name": "EpisodeSearch", "episodeIds": [100]}),
+        ("/series/editor", "PUT", {"seriesIds": [2], "monitored": True}),
+        ("/episode/monitor", "PUT", {"episodeIds": [200], "monitored": True}),
+        ("/command", "POST", {"name": "EpisodeSearch", "episodeIds": [200]}),
+    ]
+
+
 def test_cmd_users_sets_original_language_audio_only_with_apply(monkeypatch: pytest.MonkeyPatch) -> None:
     users = [
         {"Id": "a", "Name": "Done", "Configuration": {"AudioLanguagePreference": "OriginalLanguage", "PlayDefaultAudioTrack": False}},
