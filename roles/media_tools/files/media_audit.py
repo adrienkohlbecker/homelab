@@ -1078,7 +1078,8 @@ def arr_get(service: str, base: str, path: str) -> Any:
 
 def jellyfin_request(config: Config, path: str, method: str = "GET", body: Any = None) -> Any:
     """Call the Jellyfin API with the configured API key, read from its database."""
-    with sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True) as conn:
+    # closing, not the connection's own context manager: that one ends a transaction and leaves the file open.
+    with contextlib.closing(sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True)) as conn:
         row = conn.execute("select AccessToken from ApiKeys where Name = ?", (config["jellyfin_api_key"],)).fetchone()
     if not row:
         raise RuntimeError(f"Jellyfin has no API key named {config['jellyfin_api_key']!r}")
