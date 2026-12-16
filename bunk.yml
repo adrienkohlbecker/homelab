@@ -45,7 +45,7 @@
         # moved instead of silently shipping an unpatched wrapper.
         #   - Shebang: bunk's /usr/bin/python3 (3.8.x). DSM ships no perl, so
         #     the classic Perl rrsync from rsync <= 3.2.3 can't run.
-        #   - RSYNC: the SynoCli rsync 3.4.1, since DSM's stock /usr/bin/rsync
+        #   - RSYNC: the SynoCli rsync (3.4.x), since DSM's stock /usr/bin/rsync
         #     3.1.2 is too old to negotiate zstd.
         - name: Install the rrsync wrapper
           when: bunk_rrsync_upstream is not skipped
