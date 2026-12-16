@@ -96,10 +96,24 @@
     force: false
     owner: root
     group: root
-    mode: "0644"
+    mode: "0600"
     backup: true
     validate: python3 -m json.tool %s
   become: true
+  register: media_tools_accepted_seed
+  tags:
+    - media_tools
+
+# copy with force: false returns before touching an existing file, its mode
+# included; a file it just seeded already has the right one.
+- name: Restrict media_audit accepted findings to root
+  file:
+    path: /etc/media_audit_accepted.json
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  when: not media_tools_accepted_seed.changed
   tags:
     - media_tools
 
