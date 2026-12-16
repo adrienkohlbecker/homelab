@@ -19,7 +19,7 @@
 # === Container images ========================================================
 
 adguard_image:       docker.io/adguard/adguardhome:v0.107.77  # 2026-06-02
-authelia_image:      docker.io/authelia/authelia:4.39.19  # 2026-04-12
+authelia_image:      docker.io/authelia/authelia:4.39.28  # 2026-09-17
 bazarr_image:        docker.io/linuxserver/bazarr:1.6.3  # 2026-12-13
 
 bunk_unifi_network_image: docker.io/linuxserver/unifi-network-application:10.6.109-ls157  # 2026-12-02
