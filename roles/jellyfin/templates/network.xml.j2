@@ -14,9 +14,12 @@
   <EnableIPv4>true</EnableIPv4>
   <EnableIPv6>false</EnableIPv6>
   <!-- Remote access enabled: nginx reverse proxy + Tailscale are the access
-       control boundary. LAN clients connect via physical IP (adguard split-
-       horizon); remote clients connect via Tailscale peer IP (100.64.x.x,
-       outside RFC1918) and get remote-quality bitrate automatically. -->
+       control boundary. Jellyfin classifies each client by its forwarded
+       address: RFC1918 sources count as local, which includes tailnet
+       clients reaching the LAN through a subnet router that SNATs them, and
+       Tailscale peer addresses (100.64.0.0/10) count as remote. Remote only
+       changes playback when the server sets RemoteClientBitrateLimit;
+       otherwise each client's own quality setting caps the bitrate. -->
   <EnableRemoteAccess>true</EnableRemoteAccess>
   <LocalNetworkSubnets />
   <LocalNetworkAddresses />
