@@ -82,6 +82,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
         add_stream(db, "Dubbed", 2, 0, "vorbis", Language="jpn")
         add_stream(db, "Dubbed", 3, 2, "PGSSUB", Language="chi", IsForced=1)
         add_stream(db, "Dubbed", 4, 2, "subrip", Language="eng", Title="English [SDH]")
+        add_stream(db, "Dubbed", 5, 2, "subrip", Language="fra", IsForced=1)  # /T spelling of the audio language
 
         add_item(db, "Unprobed")
         db.execute(
@@ -110,6 +111,7 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["odd_fps"] == ["Anime: 23.810 fps x3"]
     assert result["audio_codec"] == ["vorbis: 1 items -- e.g. Dubbed"]
     assert result["foreign_subs"] == ["Dubbed: chi forced x1"]
+    assert result["same_language_forced_subs"] == ["Dovi: eng x1", "Dubbed: fra x1"]
     assert result["same_language_default_subs"] == ['Dovi -- eng PGSSUB "English (SDH)"']
     assert result["ass_subs"] == ["Anime: 3"]
     assert result["container"] == ["Dubbed: avi x1"]

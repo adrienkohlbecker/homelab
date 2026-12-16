@@ -194,6 +194,12 @@ SQL_CHECKS: list[tuple[str, str, str]] = [
         where s.IsDefault = 1 and coalesce(s.IsForced, 0) = 0 and s.Lang != 'und'
           and norm_lang(s.Lang) = norm_lang(a.Lang)
         group by i.Id order by 1"""),
+    ("same_language_forced_subs", "Forced subtitle in the default audio's language (informational: usually translates"
+                                  " foreign-language dialogue; one as long as the full track is likely mis-flagged)",
+     """select i.Show || ': ' || s.Lang || ' x' || count(distinct i.Id)
+        from items i join s on s.ItemId = i.Id join a on a.ItemId = i.Id and a.IsDefault = 1
+        where s.IsForced = 1 and s.Lang != 'und' and norm_lang(s.Lang) = norm_lang(a.Lang)
+        group by i.Show, s.Lang order by count(distinct i.Id) desc, 1"""),
     ("ass_subs", "Styled ASS/SSA subtitles (informational: a client without libass burns them in, which transcodes)",
      """select i.Show || ': ' || count(distinct i.Id) from items i join s on s.ItemId = i.Id
         where lower(s.Codec) in ('ass', 'ssa') group by i.Show order by count(distinct i.Id) desc"""),
