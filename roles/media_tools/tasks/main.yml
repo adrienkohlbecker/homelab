@@ -86,6 +86,23 @@
   tags:
     - media_tools
 
+# Findings the operator reviewed and keeps, as {"check key": ["regex", ...]}.
+# They name titles, which stay out of this public repository, so the file is
+# edited by hand on the host and the role only seeds an empty one.
+- name: Seed media_audit accepted findings
+  copy:
+    dest: /etc/media_audit_accepted.json
+    content: "{}\n"
+    force: false
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: python3 -m json.tool %s
+  become: true
+  tags:
+    - media_tools
+
 # Checks run only by hand (media_audit --decode-only --decode-minutes N advances
 # the decode cache), so no timer schedules them.
 - name: Remove the scheduled media decode check

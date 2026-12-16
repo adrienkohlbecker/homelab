@@ -47,6 +47,8 @@ JELLYFIN_DB = "/mnt/services/jellyfin/data/jellyfin.db"
 # Written by the media_tools role: Sonarr/Radarr/Jellyfin/Bazarr base URLs (from
 # service_ports) and the name of the Jellyfin API key to use.
 CONFIG = "/etc/media_audit.json"
+# Findings the operator reviewed and keeps (load_accepted); edited by hand on the host.
+ACCEPTED = "/etc/media_audit_accepted.json"
 DECODE_CACHE = "/var/lib/media_audit/decode.json"
 # Jellyfin, Sonarr and Radarr all bind the host's media tree at /media.
 CONTAINER_MEDIA, HOST_MEDIA = "/media/", "/mnt/media/"
@@ -1260,12 +1262,46 @@ def select_checks(only: list[str], skip: list[str], measure_fps: bool) -> list[C
     ]
 
 
-def run_report(ctx: Context, selected: list[Check]) -> collections.Counter[str]:
-    """Print each selected section; returns counts of findings, clean, informational, and failed checks.
+Accepted = dict[str, list[re.Pattern[str]]]
+
+
+def load_accepted(path: str, keys: Iterable[str]) -> Accepted:
+    """Findings the operator reviewed and keeps: {check key: [regex, ...]} from a host-local file.
+
+    The file names titles, so it lives on the host, not in the (public)
+    repository. A missing file accepts nothing; a malformed one, or one
+    naming an unknown check, raises ValueError rather than hide less than meant.
+    """
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or not all(
+        isinstance(patterns, list) and all(isinstance(p, str) for p in patterns) for patterns in data.values()
+    ):
+        raise ValueError(f'{path}: expected {{"check key": ["regex", ...]}}')
+    unknown = sorted(set(data) - set(keys))
+    if unknown:
+        raise ValueError(f"{path}: unknown checks {', '.join(unknown)}")
+    try:
+        return {key: [re.compile(p) for p in patterns] for key, patterns in data.items()}
+    except re.error as error:
+        raise ValueError(f"{path}: bad pattern {error.pattern!r}: {error}") from error
+
+
+def split_accepted(lines: list[str], patterns: list[re.Pattern[str]]) -> tuple[list[str], int]:
+    """(lines no pattern matches, how many matched)."""
+    kept = [line for line in lines if not any(pattern.search(line) for pattern in patterns)]
+    return kept, len(lines) - len(kept)
+
+
+def run_report(ctx: Context, selected: list[Check], accepted: Accepted) -> collections.Counter[str]:
+    """Print each selected section; returns counts of findings, clean, informational, failed checks, and accepted lines.
 
     A check that raises prints FAILED and the report goes on: one service
-    being down must not hide the other sections. Empty sections print only
-    with --all.
+    being down must not hide the other sections. Accepted lines are hidden
+    and counted. Empty sections print only with --all.
     """
     counts: collections.Counter[str] = collections.Counter()
     for check in selected:
@@ -1275,18 +1311,21 @@ def run_report(ctx: Context, selected: list[Check]) -> collections.Counter[str]:
             counts["failed"] += 1
             print(f"\n== {check.key}: {check.title}\n   FAILED: {type(error).__name__}: {error}")
             continue
+        lines, hidden = split_accepted(lines, accepted.get(check.key, []))
+        counts["accepted"] += hidden
         if not lines:
             counts["clean"] += 1
         else:
             counts["informational" if check.key in INFORMATIONAL else "findings"] += 1
         if lines or ctx.args.all:
-            print_section(check.key, check.title, lines, 0 if check.full else ctx.args.limit)
+            print_section(check.key, check.title, lines, 0 if check.full else ctx.args.limit, hidden)
     return counts
 
 
 def summary(counts: collections.Counter[str]) -> str:
     line = f"{counts['findings']} checks with findings, {counts['clean']} clean, {counts['failed']} failed"
-    return line + (f", {counts['informational']} informational" if counts["informational"] else "")
+    line += f", {counts['informational']} informational" if counts["informational"] else ""
+    return line + (f"; {counts['accepted']} accepted findings hidden" if counts["accepted"] else "")
 
 
 def audit(args: argparse.Namespace) -> int:
@@ -1297,6 +1336,7 @@ def audit(args: argparse.Namespace) -> int:
         return 0
     try:
         selected = select_checks(args.only, args.skip, args.measure_fps)
+        accepted = load_accepted(ACCEPTED, (check.key for check in CHECKS))
     except ValueError as error:
         sys.exit(f"media_audit: {error}")
     conn = connect(JELLYFIN_DB)
@@ -1305,7 +1345,7 @@ def audit(args: argparse.Namespace) -> int:
     if args.decode_only:
         return 0
     print(f"Library: {library_summary(conn)}")
-    counts = run_report(Context(conn, args, load_config()), selected)
+    counts = run_report(Context(conn, args, load_config()), selected, accepted)
     print(f"\n{summary(counts)}{'' if args.all else ' (--all shows the clean ones)'}")
     return counts["failed"]
 

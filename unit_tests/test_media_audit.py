@@ -602,13 +602,13 @@ def test_run_report_isolates_failures_and_hides_clean_sections(capsys: pytest.Ca
         audit.Check("hi10p", "Informational", lambda _ctx: ["Anime: 3"]),
     ]
     ctx = audit.Context(sqlite3.connect(":memory:"), report_args(), {})
-    counts = audit.run_report(ctx, checks)
+    counts = audit.run_report(ctx, checks, {})
     out = capsys.readouterr().out
     assert "== found: Has findings (2)\n   a\n   b" in out
     assert "== clean" not in out
     assert "== broken: Raises\n   FAILED: ConnectionError: sonarr down" in out
     assert audit.summary(counts) == "1 checks with findings, 1 clean, 1 failed, 1 informational"
-    audit.run_report(audit.Context(sqlite3.connect(":memory:"), report_args(all=True), {}), checks)
+    audit.run_report(audit.Context(sqlite3.connect(":memory:"), report_args(all=True), {}), checks, {})
     assert "== clean: Nothing (0)" in capsys.readouterr().out
 
 
@@ -624,3 +624,36 @@ def test_context_shares_a_failure_without_retrying() -> None:
         with pytest.raises(TimeoutError):
             ctx.shared("arr", fetch)
     assert calls == [1]
+
+
+def test_accepted_findings_are_hidden_and_counted(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "accepted.json"
+    path.write_text(json.dumps({"hi10p": ["^Anime:"], "no_original_audio": ["Shogun", "Flow"]}))
+    accepted = audit.load_accepted(str(path), ["hi10p", "no_original_audio", "dv_invalid"])
+    checks = [
+        audit.Check("no_original_audio", "No original", lambda _ctx: ["Shogun: has eng", "Other: has fre"]),
+        audit.Check("hi10p", "Hi10P", lambda _ctx: ["Anime: 3"]),
+    ]
+    counts = audit.run_report(audit.Context(sqlite3.connect(":memory:"), report_args(), {}), checks, accepted)
+    out = capsys.readouterr().out
+    assert "== no_original_audio: No original (1, 1 accepted)\n   Other: has fre\n" in out
+    assert "Shogun" not in out
+    assert "hi10p" not in out
+    assert audit.summary(counts) == "1 checks with findings, 1 clean, 0 failed; 2 accepted findings hidden"
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ('{"nope": ["x"]}', "unknown checks nope"),
+        ('{"hi10p": "x"}', "expected"),
+        ('["x"]', "expected"),
+        ('{"hi10p": ["("]}', "bad pattern"),
+    ],
+)
+def test_load_accepted_fails_closed(tmp_path: Path, content: str, error: str) -> None:
+    path = tmp_path / "accepted.json"
+    path.write_text(content)
+    with pytest.raises(ValueError, match=error):
+        audit.load_accepted(str(path), ["hi10p"])
+    assert audit.load_accepted(str(tmp_path / "missing.json"), ["hi10p"]) == {}
