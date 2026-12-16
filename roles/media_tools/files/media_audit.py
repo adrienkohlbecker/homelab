@@ -658,20 +658,39 @@ def is_utf8(data: bytes) -> bool:
     return True
 
 
-def sidecar_subtitles(root: str) -> Iterator[str]:
-    """Paths of the sidecar text subtitles under root."""
-    for directory, subdirs, files in os.walk(root):
-        subdirs[:] = [d for d in subdirs if not d.endswith(".trickplay")]
-        for name in files:
+def library_videos(conn: sqlite3.Connection) -> list[str]:
+    """Host paths of every movie and episode file Jellyfin knows."""
+    return [host_path(path) for (path,) in conn.execute("select Path from items where Path != '' order by Path")]
+
+
+def sidecar_subtitles(videos: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """(sidecar, video) host paths of the text subtitles beside library videos.
+
+    A sidecar belongs to the video whose file stem its name starts with
+    ("<stem>."), as Jellyfin matches them; the longest stem wins. Files
+    elsewhere under the media root (downloads, music) are not the library's.
+    """
+    by_directory: dict[str, list[str]] = {}
+    for video in videos:
+        by_directory.setdefault(os.path.dirname(video), []).append(video)
+    for directory, members in sorted(by_directory.items()):
+        try:
+            names = sorted(os.listdir(directory))
+        except FileNotFoundError:
+            continue  # a folder renamed since the last scan: missing_file reports its videos
+        for name in names:
             # ._ files are macOS AppleDouble metadata, not subtitles.
-            if Path(name).suffix.lower() in TEXT_SUBTITLES and not name.startswith("._"):
-                yield os.path.join(directory, name)
+            if Path(name).suffix.lower() not in TEXT_SUBTITLES or name.startswith("._"):
+                continue
+            owners = [video for video in members if name.startswith(Path(video).stem + ".")]
+            if owners:
+                yield os.path.join(directory, name), max(owners, key=len)
 
 
-def non_utf8_subtitles(root: str) -> list[str]:
-    """Sidecar text subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
+def non_utf8_subtitles(root: str, videos: Iterable[str]) -> list[str]:
+    """Library sidecar subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
     bad = []
-    for path in sidecar_subtitles(root):
+    for path, _video in sidecar_subtitles(videos):
         with open(path, "rb") as f:
             if not is_utf8(f.read()):
                 bad.append(os.path.relpath(path, root))
@@ -735,14 +754,14 @@ def named_hi(name: str) -> bool:
     return bool(HI_NAME_FLAGS & set(tokens[-2:]))
 
 
-def unflagged_hi_subtitles(root: str) -> list[tuple[str, int, int]]:
-    """Sidecar subtitles (relative to root) that read as hearing-impaired but are not named so.
+def unflagged_hi_subtitles(root: str, videos: Iterable[str]) -> list[tuple[str, int, int]]:
+    """Library sidecar subtitles (relative to root) that read as hearing-impaired but are not named so.
 
     Returns (path, marked cues, total cues). Jellyfin and Bazarr learn a
     sidecar is HI only from its name, so these count as normal subtitles.
     """
     found = []
-    for path in sidecar_subtitles(root):
+    for path, _video in sidecar_subtitles(videos):
         if named_hi(os.path.basename(path)):
             continue
         with open(path, "rb") as f:
@@ -801,21 +820,16 @@ def video_runtimes(conn: sqlite3.Connection) -> dict[str, float]:
 def subtitle_timing(root: str, runtimes: dict[str, float]) -> list[tuple[str, str]]:
     """Sidecar subtitles (path relative to root, problem) whose cues do not fit their video's runtime.
 
-    runtimes maps host video paths to seconds. A sidecar belongs to the video
-    whose file stem its name starts with; forced sidecars only cover some lines.
+    runtimes maps host video paths to seconds (see sidecar_subtitles for the
+    matching); forced sidecars only cover some lines.
     """
-    stems: dict[str, list[tuple[str, float]]] = {}
-    for path, runtime in runtimes.items():
-        stems.setdefault(os.path.dirname(path), []).append((Path(path).stem + ".", runtime))
     found = []
-    for path in sidecar_subtitles(root):
-        name = os.path.basename(path)
-        runtime = next((r for stem, r in stems.get(os.path.dirname(path), []) if name.startswith(stem)), None)
-        if runtime is None or "forced" in name.lower().split(".")[-3:]:
+    for path, video in sidecar_subtitles(runtimes):
+        if "forced" in os.path.basename(path).lower().split(".")[-3:]:
             continue
         with open(path, "rb") as f:
             problem = timing_problem(
-                cue_times(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower()), runtime
+                cue_times(f.read().decode("utf-8-sig", "replace"), Path(path).suffix.lower()), runtimes[video]
             )
         if problem:
             found.append((os.path.relpath(path, root), problem))
@@ -1093,13 +1107,16 @@ def audit(args: argparse.Namespace) -> None:
     print_section(
         "subtitle_encoding",
         "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
-        non_utf8_subtitles(HOST_MEDIA),
+        non_utf8_subtitles(HOST_MEDIA, library_videos(conn)),
         args.limit,
     )
     print_section(
         "hi_sidecars",
         "Sidecar subtitles that read as hearing-impaired but are not named so (media_fix hi tags them)",
-        [f"{path} -- {marked} of {total} cues" for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA)],
+        [
+            f"{path} -- {marked} of {total} cues"
+            for path, marked, total in unflagged_hi_subtitles(HOST_MEDIA, library_videos(conn))
+        ],
         args.limit,
     )
     print_section(

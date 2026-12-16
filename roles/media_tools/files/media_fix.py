@@ -586,7 +586,7 @@ def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, app
 def cmd_subtitles(args: argparse.Namespace) -> None:
     root = audit.HOST_MEDIA
     failed = 0
-    for rel in audit.non_utf8_subtitles(root):
+    for rel in audit.non_utf8_subtitles(root, audit.library_videos(audit.connect(audit.JELLYFIN_DB))):
         path = Path(root) / rel
         encoding = subtitle_encoding(path.read_bytes()[:4], path.name, args.encoding)
         if not encoding:
@@ -616,7 +616,7 @@ def hi_name(name: str) -> str:
 
 def cmd_hi(args: argparse.Namespace) -> None:
     root = Path(audit.HOST_MEDIA)
-    found = audit.unflagged_hi_subtitles(str(root))
+    found = audit.unflagged_hi_subtitles(str(root), audit.library_videos(audit.connect(audit.JELLYFIN_DB)))
     for rel, marked, total in found:
         source = root / rel
         target = source.with_name(hi_name(source.name))

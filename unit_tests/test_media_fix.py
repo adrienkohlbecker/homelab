@@ -327,6 +327,8 @@ def test_cmd_hi_renames_only_with_apply_and_never_overwrites(tmp_path: Path, mon
     for name in ("e1.en.srt", "e2.en.srt", "e2.en.hi.srt"):
         (show / name).write_text(hi_text, encoding="utf-8")
     monkeypatch.setattr(audit, "HOST_MEDIA", str(tmp_path) + "/")
+    monkeypatch.setattr(audit, "connect", lambda _path: None)
+    monkeypatch.setattr(audit, "library_videos", lambda _conn: [str(show / "e1.mkv"), str(show / "e2.mkv")])
     fix.cmd_hi(argparse.Namespace(apply=False))
     assert sorted(p.name for p in show.iterdir()) == ["e1.en.srt", "e2.en.hi.srt", "e2.en.srt"]
     fix.cmd_hi(argparse.Namespace(apply=True))

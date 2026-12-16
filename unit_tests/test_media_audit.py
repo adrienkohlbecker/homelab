@@ -385,7 +385,22 @@ def test_non_utf8_subtitles_flags_legacy_encodings_only(tmp_path: Path) -> None:
     (show / "e1.ja.ass").write_text("日本語", encoding="utf-8")
     (show / "._e1.fr.srt").write_bytes(b"\x00\x05\x16\x07\xff")
     (show / "e1.trickplay" / "x.srt").write_bytes(b"\xff")
-    assert audit.non_utf8_subtitles(str(tmp_path)) == ["TV/Show/e1.fr.srt"]
+    (show / "e10.fr.srt").write_bytes(b"\xff")  # another episode, not in the library
+    torrents = tmp_path / "Torrents" / "Show"
+    torrents.mkdir(parents=True)
+    (torrents / "e1.fr.srt").write_bytes(b"\xff")  # a download, not the library's
+    videos = [str(show / "e1.mkv"), str(tmp_path / "Gone" / "e1.mkv")]
+    assert audit.non_utf8_subtitles(str(tmp_path), videos) == ["TV/Show/e1.fr.srt"]
+
+
+def test_sidecar_subtitles_match_the_longest_stem(tmp_path: Path) -> None:
+    for name in ("Film.en.srt", "Film.Extended.en.srt", "Filmography.en.srt", "Film.mkv", "Film.Extended.mkv"):
+        (tmp_path / name).touch()
+    videos = [str(tmp_path / "Film.mkv"), str(tmp_path / "Film.Extended.mkv")]
+    assert [(Path(s).name, Path(v).name) for s, v in audit.sidecar_subtitles(videos)] == [
+        ("Film.Extended.en.srt", "Film.Extended.mkv"),
+        ("Film.en.srt", "Film.mkv"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -448,7 +463,7 @@ def test_unflagged_hi_subtitles_skips_named_and_normal_files(tmp_path: Path) -> 
     (show / "e1.en.srt").write_text("\ufeff" + hi_text, encoding="utf-8")
     (show / "e1.en.sdh.srt").write_text(hi_text, encoding="utf-8")
     (show / "e1.fr.srt").write_text(srt(["Bonjour."] * 100), encoding="utf-8")
-    assert audit.unflagged_hi_subtitles(str(tmp_path)) == [("TV/Show/e1.en.srt", 20, 100)]
+    assert audit.unflagged_hi_subtitles(str(tmp_path), [str(show / "e1.mkv")]) == [("TV/Show/e1.en.srt", 20, 100)]
 
 
 def test_cue_times_reads_srt_vtt_and_ass() -> None:
