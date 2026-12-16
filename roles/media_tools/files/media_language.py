@@ -61,6 +61,9 @@ def retitle(config: dict[str, Any], target: Retitle, user_id: str) -> None:
     # The update endpoint takes the whole item, as Jellyfin's metadata editor
     # sends it: a field missing from the body is cleared.
     item = audit.jellyfin_request(config, f"/Items/{target.item_id}?userId={user_id}")
+    # Jellyfin 12 cannot read back the Trickplay map it returns (TrickplayInfoDto
+    # has no deserialization constructor: HTTP 500), and the update ignores it.
+    item.pop("Trickplay", None)
     item["PreferredMetadataLanguage"] = target.language
     if target.country:
         item["PreferredMetadataCountryCode"] = target.country

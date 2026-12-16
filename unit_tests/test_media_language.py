@@ -58,7 +58,13 @@ def jellyfin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str,
                 {"Id": "u1", "Policy": {"IsAdministrator": True}},
             ]
         if method == "GET":
-            return {"Id": "m1", "Name": "Purple Noon", "Overview": "Tom Ripley", "PreferredMetadataLanguage": None}
+            return {
+                "Id": "m1",
+                "Name": "Purple Noon",
+                "Overview": "Tom Ripley",
+                "PreferredMetadataLanguage": None,
+                "Trickplay": {"src": {"320": {"Width": 320}}},  # Jellyfin 12 rejects it on POST
+            }
         return None
 
     monkeypatch.setattr(audit, "JELLYFIN_DB", str(db))
