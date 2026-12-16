@@ -300,10 +300,11 @@ def original_language_findings(
 
     `original_of` maps a path to the Sonarr/Radarr language name, or None when
     neither manages the file. Multilingual (`mul`) tracks count as original.
-    Items whose audio is all untagged are skipped: there is nothing to choose.
+    Items whose audio is all untagged cannot be checked, so they get their own list.
     """
     dubbed: collections.Counter[tuple[str, str, str]] = collections.Counter()
     no_original: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    untagged: collections.Counter[tuple[str, str]] = collections.Counter()
     unmapped: collections.Counter[str] = collections.Counter()
     for path, (show, _title, tracks) in items.items():
         name = original_of(path)
@@ -314,6 +315,7 @@ def original_language_findings(
             unmapped[name] += 1
             continue
         if all(lang in UNTAGGED for lang, _, _ in tracks):
+            untagged[(show, code)] += 1
             continue
         main = [
             (lang, default)
@@ -334,6 +336,7 @@ def original_language_findings(
         "no_original_audio": [
             f"{show}: has {have}, original {code} x{n}" for (show, code, have), n in no_original.most_common()
         ],
+        "untagged_audio": [f"{show}: original {code} x{n}" for (show, code), n in untagged.most_common()],
         "unmapped_language": [f"{name} x{n} (add to LANGUAGE_CODES)" for name, n in unmapped.most_common()],
     }
 
@@ -796,6 +799,13 @@ def audit(args: argparse.Namespace) -> None:
         args.limit,
     )  # fmt: skip
     print_section("no_original_audio", "No original-language audio track", language["no_original_audio"], args.limit)
+    print_section(
+        "untagged_audio",
+        "Audio tracks carry no language, so the original-language check cannot run"
+        " (media_fix tracks --tag-single-untagged tags a lone track)",
+        language["untagged_audio"],
+        args.limit,
+    )
     print_section("unmapped_language", "Original language name with no code", language["unmapped_language"], 0)
     tracking = tracking_findings(jellyfin_paths, arr)
     print_section("untracked", "In Jellyfin, not tracked by Sonarr/Radarr", tracking["untracked"], args.limit)

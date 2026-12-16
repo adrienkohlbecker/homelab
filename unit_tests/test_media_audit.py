@@ -132,6 +132,7 @@ def test_original_language_flags_dubs_and_missing_originals(library: sqlite3.Con
     assert result == {
         "dubbed_default": ["Dubbed: default fre, original jpn x1"],
         "no_original_audio": [],
+        "untagged_audio": [],
         "unmapped_language": ["Klingon x1 (add to LANGUAGE_CODES)"],
     }
 
@@ -144,6 +145,7 @@ def test_original_language_skips_commentary_untagged_and_multilingual() -> None:
     }
     result = audit.original_language_findings(items, lambda _path: "English")
     assert result["no_original_audio"] == ["A: has fre, original eng x1"]
+    assert result["untagged_audio"] == ["B: original eng x1"]
     assert result["dubbed_default"] == []
 
 
