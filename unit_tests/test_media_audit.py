@@ -23,7 +23,8 @@ create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType inte
   IsHearingImpaired integer default 0);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
-create table Users (Username text, AudioLanguagePreference text, PlayDefaultAudioTrack integer);
+create table Users (Username text, AudioLanguagePreference text, PlayDefaultAudioTrack integer,
+  SubtitleMode integer default 0, SubtitleLanguagePreference text, RememberSubtitleSelections integer default 1);
 """
 MOVIE, EPISODE = "MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode"
 
@@ -102,7 +103,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
 
         add_item(db, "Unprobed", OriginalLanguage=None)
         db.executemany(
-            "insert into Users values (?, ?, ?)",
+            "insert into Users (Username, AudioLanguagePreference, PlayDefaultAudioTrack) values (?, ?, ?)",
             [("Set", "OriginalLanguage", 0), ("Legacy", "eng", 1), ("Blank", "", 0)],
         )
         db.execute(
@@ -188,6 +189,13 @@ def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> No
     assert result["never_probed"] == ["Unprobed -- /media/Unprobed.mkv"]
     assert result["no_original_language"] == ["Unprobed"]
     assert result["audio_preference"] == ["Blank: any language", "Legacy: eng, play default track"]
+    assert audit.playback_settings(library) == [
+        "Blank: subtitles Default in any language; audio any language, play default track off;"
+        " remember subtitle choice on",
+        "Legacy: subtitles Default in any language; audio eng, play default track on; remember subtitle choice on",
+        "Set: subtitles Default in any language; audio OriginalLanguage, play default track off;"
+        " remember subtitle choice on",
+    ]
     assert result["untitled_episodes"] == ["Anime: 1"]
     assert result["duplicate_episodes"] == ["Anime S1E1 x2"]
 

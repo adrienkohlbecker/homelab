@@ -1197,6 +1197,26 @@ def metadata_language_check(ctx: Context) -> list[str]:
     return metadata_language_findings(titles, ctx.arr.original_language)
 
 
+# Jellyfin's SubtitlePlaybackMode enum, as the Users table stores it.
+SUBTITLE_MODES = {0: "Default", 1: "Always", 2: "OnlyForced", 3: "None", 4: "Smart"}
+
+
+def playback_settings(conn: sqlite3.Connection) -> list[str]:
+    """Each Jellyfin user's track-selection settings, which decide what plays when a file's flags do not."""
+
+    def on(flag: int | None) -> str:
+        return "on" if flag else "off"
+
+    return [
+        f"{user}: subtitles {SUBTITLE_MODES.get(mode, mode)} in {sub or 'any language'}; audio"
+        f" {audio or 'any language'}, play default track {on(play_default)}; remember subtitle choice {on(remember)}"
+        for user, mode, sub, audio, play_default, remember in conn.execute(
+            """select Username, SubtitleMode, SubtitleLanguagePreference, AudioLanguagePreference,
+                      PlayDefaultAudioTrack, RememberSubtitleSelections from Users order by Username"""
+        )
+    ]
+
+
 def decode_check(ctx: Context) -> list[str]:
     coverage, failed = decode_findings(existing_paths(ctx.conn), load_decode_cache(DECODE_CACHE), file_signature)
     print(f"Decode check: {coverage}")
@@ -1205,6 +1225,8 @@ def decode_check(ctx: Context) -> list[str]:
 
 CHECKS: list[Check] = [
     *(Check(key, title, sql_check(query)) for key, title, query in SQL_CHECKS),
+    Check("playback_settings", "Jellyfin users' track selection (media_fix users sets the audio part)",
+          lambda ctx: playback_settings(ctx.conn), full=True),
     Check("fps_measured", "Measured frame rate of the odd_fps files (--measure-fps)",
           lambda ctx: fps_findings(ctx.conn), opt_in=True),
     Check("dubbed_default", "Default audio is not the original language, which is present",
@@ -1245,7 +1267,9 @@ CHECKS: list[Check] = [
 ]  # fmt: skip
 # Sections that describe the library rather than flag a problem: they print
 # when non-empty but do not count as findings in the summary.
-INFORMATIONAL = {"hi10p", "ass_subs", "same_language_forced_subs", "active_transcodes", "transcodes", "clients"}
+INFORMATIONAL = {
+    "hi10p", "ass_subs", "same_language_forced_subs", "playback_settings", "active_transcodes", "transcodes", "clients",
+}  # fmt: skip
 
 
 def select_checks(only: list[str], skip: list[str], measure_fps: bool) -> list[Check]:
