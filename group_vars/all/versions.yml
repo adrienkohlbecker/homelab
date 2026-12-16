@@ -201,9 +201,12 @@ refind_theme_artifact:
 
 # rrsync: rsync's forced-command wrapper (Python since rsync 3.2.4), confining
 # bunk's offsite backup keys. bunk.yml patches its interpreter and rsync path.
+# Held on 3.4.x: rrsync 3.5 (CVE-2026-53783 fix) passes --drop-D and
+# --confine-root to the receiving rsync, which only rsync >= 3.5.0 accepts,
+# and bunk runs SynoCli rsync 3.4.1. Upgrade bunk's rsync before bumping.
 rrsync_artifact:
-  url: "https://raw.githubusercontent.com/RsyncProject/rsync/v3.4.1/support/rrsync"
-  sha256: "0bb743f8155907ed2a337c12a4672c67269e372803939ec98dac497edc714c9b"
+  url: "https://raw.githubusercontent.com/RsyncProject/rsync/v3.4.4/support/rrsync"
+  sha256: "7bc4950a886bc2f4986b8a85fe492b8b3612a0f7edab031ab79c66fca0390970"
 
 # acme.sh: issues and deploys bunk's DSM certificate.
 acme_sh_artifact:
