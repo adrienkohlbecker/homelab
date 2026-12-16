@@ -839,7 +839,8 @@ def test_subtitle_policy_findings_counts_per_show(french_series: sqlite3.Connect
     write(french_series, "update Users set PlayDefaultAudioTrack = 1 where Username = 'b'")
     lines = audit.subtitle_policy_findings(audit.user_settings(french_series), items)
     assert "[b: Default eng, play default audio] Bref: eng audio plays eng sidecar, wants eng x2" not in lines
-    assert "[b: Default eng, play default audio] m: fre audio plays none, wants fre (no full fre subtitle) x1" in lines
+    # French audio with no subtitle under another subtitle language is the accepted compromise: one line.
+    assert "[b: Default eng, play default audio] accepted: French audio plays no subtitle on 1 items" in lines
 
 
 def test_remembered_findings_name_what_overrides_the_settings(french_series: sqlite3.Connection) -> None:

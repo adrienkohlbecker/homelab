@@ -707,18 +707,27 @@ def subtitle_policy_findings(users: list[UserSettings], items: list[PolicyItem])
 
     Users whose selection settings match are evaluated once. A track a user
     picked by hand is remembered per item: remembered_choices reports those.
+    Jellyfin takes one subtitle language per user, so with another language
+    French audio plays no subtitle: that accepted compromise is one line per
+    settings, not a line per show.
     """
     groups: dict[UserSettings, list[str]] = {}
     for user in users:
         groups.setdefault(user._replace(name="", remember_audio=False, remember_subtitles=False), []).append(user.name)
     lines = []
     for user, names in sorted(groups.items()):
-        counts = collections.Counter(
-            (item.show, problem) for item in items if (problem := subtitle_policy_problem(item, user))
-        )
-        lines += [
-            f"{settings_label(names, user)} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()
-        ]
+        label, counts, compromise = settings_label(names, user), collections.Counter(), 0
+        for item in items:
+            if not (problem := subtitle_policy_problem(item, user)):
+                continue
+            audio, chosen = jellyfin_tracks(item, user)
+            if audio and audio.language == "fre" and chosen is None and user.subtitle_language not in ("fre", ""):
+                compromise += 1
+            else:
+                counts[(item.show, problem)] += 1
+        lines += [f"{label} {show}: {problem} x{n}" for (show, problem), n in counts.most_common()]
+        if compromise:
+            lines.append(f"{label} accepted: French audio plays no subtitle on {compromise} items")
     return lines
 
 
