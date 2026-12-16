@@ -179,6 +179,14 @@ def test_safe_replacement_helpers(tmp_path: Path) -> None:
     assert not temp.exists()
 
 
+def test_nearest_rate_refuses_an_ambiguous_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(audit, "measured_fps", lambda _path: 23.977)
+    assert fix.nearest_rate("/media/TV/a.mkv") == (24000, 1001)
+    monkeypatch.setattr(audit, "measured_fps", lambda _path: 27.0)
+    with pytest.raises(RuntimeError, match="pass --rate"):
+        fix.nearest_rate("/media/TV/a.mkv")
+
+
 def ebml(element_id: int, payload: bytes) -> bytes:
     assert len(payload) < 127
     return element_id.to_bytes((element_id.bit_length() + 7) // 8, "big") + bytes([0x80 | len(payload)]) + payload

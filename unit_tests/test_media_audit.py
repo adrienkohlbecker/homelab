@@ -320,6 +320,23 @@ def test_video_default_duration_reads_the_first_video_track(duration: int | None
     assert audit.video_default_duration(info) == duration
 
 
+def test_mean_fps_reads_the_first_csv_field_and_negative_pts() -> None:
+    lines = ["-0.083417", "N/A", "-0.041708,side_data", "0.000000", "", "0.041708,"]
+    assert audit.mean_fps(lines) == pytest.approx(24000 / 1001, rel=1e-4)
+    assert audit.mean_fps(["1.0"]) == 0.0
+    assert audit.mean_fps(["1.0", "1.0"]) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("measured", "expected"),
+    [(23.977, (24000, 1001)), (25.05, (25, 1)), (29.97, (30000, 1001)), (27.0, None), (0.0, None)],
+)
+def test_nearest_standard_fps_refuses_rates_far_from_standard(
+    measured: float, expected: tuple[int, int] | None
+) -> None:
+    assert audit.nearest_standard_fps(measured) == expected
+
+
 def test_video_default_duration_without_video() -> None:
     assert audit.video_default_duration({"tracks": []}) is None
 

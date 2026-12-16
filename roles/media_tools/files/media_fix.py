@@ -296,8 +296,12 @@ def language_args(info: dict[str, Any], language: str) -> list[str]:
 
 
 def nearest_rate(path: str) -> tuple[int, int]:
+    """The standard frame rate the file's packet timestamps measure, refusing to guess when none is close."""
     measured = audit.measured_fps(container_path(path))
-    return min(audit.STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
+    rate = audit.nearest_standard_fps(measured)
+    if not rate:
+        raise RuntimeError(f"{path}: measured {measured:.3f} fps, no standard rate within 0.5%; pass --rate")
+    return rate
 
 
 def cmd_fps(args: argparse.Namespace) -> None:

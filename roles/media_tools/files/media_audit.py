@@ -899,6 +899,23 @@ def matroska_info(path: str) -> dict[str, Any]:
     return json.loads(out)
 
 
+def mean_fps(lines: Iterable[str]) -> float:
+    """Mean frame rate from ffprobe `packet=pts_time` CSV lines (0.0 with fewer than two timestamps).
+
+    The timestamp is the first field (packets with side data add more), may
+    be negative (edit lists, B-frame delay), and is N/A for packets without one.
+    """
+    pts = []
+    for line in lines:
+        try:
+            pts.append(float(line.split(",")[0]))
+        except ValueError:
+            continue  # N/A or a blank line: the packet has no timestamp
+    if len(pts) < 2 or max(pts) == min(pts):
+        return 0.0
+    return (len(pts) - 1) / (max(pts) - min(pts))
+
+
 def measured_fps(path: str) -> float:
     """Mean frame rate over the whole file from video packet timestamps."""
     out = subprocess.run(
@@ -907,8 +924,17 @@ def measured_fps(path: str) -> float:
         capture_output=True,
         text=True,
     ).stdout
-    pts = sorted(float(line) for line in out.split() if line.replace(".", "", 1).isdigit())
-    return (len(pts) - 1) / (pts[-1] - pts[0]) if len(pts) > 1 else 0.0
+    return mean_fps(out.splitlines())
+
+
+# The nearest standard rate is trusted only this close to the measured one.
+FPS_TOLERANCE = 0.005
+
+
+def nearest_standard_fps(measured: float) -> tuple[int, int] | None:
+    """The standard rate (num, den) within FPS_TOLERANCE of measured, else None."""
+    num, den = min(STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
+    return (num, den) if measured and abs(num / den - measured) <= FPS_TOLERANCE * measured else None
 
 
 def fps_findings(conn: sqlite3.Connection) -> list[str]:
@@ -916,7 +942,11 @@ def fps_findings(conn: sqlite3.Connection) -> list[str]:
     query = f"select i.Title, i.Path, v.RealFrameRate from items i join v on v.ItemId = i.Id where {ODD_FPS} order by 1"
     for title, path, declared in conn.execute(query):
         measured = measured_fps(path)
-        num, den = min(STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
+        rate = nearest_standard_fps(measured)
+        if not rate:
+            findings.append(f"{title}: declared {declared:.3f}, measured {measured:.3f}, no standard rate within 0.5%")
+            continue
+        num, den = rate
         line = f"{title}: declared {declared:.3f}, measured {measured:.3f} (~{num}/{den})"
         if path.lower().endswith(".mkv"):
             current = video_default_duration(matroska_info(host_path(path)))
