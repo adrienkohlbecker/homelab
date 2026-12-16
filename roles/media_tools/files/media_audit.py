@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only audit of the Jellyfin library for issues that cost a direct play.
+"""Audit of the Jellyfin library for issues that cost a direct play.
 
 Runs as root on the media host (`mise run media:audit` from a workstation).
 It reads:
@@ -8,21 +8,30 @@ It reads:
   configuration, frame rates, track flags, and metadata;
 - the Sonarr and Radarr APIs (keys read from their config.xml in-process,
   never printed) for each title's original language and the files they track;
-- the media tree for mislabelled containers and orphaned trickplay folders;
+- the Jellyfin API for why active sessions transcode;
+- the media tree for mislabelled containers and stale trickplay folders;
 - the Jellyfin journal for HLS transcode jobs and playback clients.
 
-It reports and never changes anything. The exit status is non-zero only when
-a check itself fails, so a partial audit cannot look clean.
+It never changes the library. The optional decode check (--decode-minutes)
+decodes files through Jellyfin's ffmpeg and keeps its results in
+/var/lib/media_audit, so each run resumes where the last stopped and the
+report always lists the known decode errors. media_fix applies the fixes.
+
+The exit status is non-zero only when a check itself fails, so a partial
+audit cannot look clean.
 """
 
 import argparse
 import collections
+import datetime
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
@@ -30,11 +39,16 @@ from pathlib import Path
 from typing import Any
 
 JELLYFIN_DB = "/mnt/services/jellyfin/data/jellyfin.db"
-# Written by the media_tools role from service_ports: {"sonarr": <api base URL>, "radarr": ...}.
+# Written by the media_tools role: Sonarr/Radarr/Jellyfin base URLs (from
+# service_ports) and the name of the Jellyfin API key to use.
 CONFIG = "/etc/media_audit.json"
+DECODE_CACHE = "/var/lib/media_audit/decode.json"
 # Jellyfin, Sonarr and Radarr all bind the host's media tree at /media.
 CONTAINER_MEDIA, HOST_MEDIA = "/media/", "/mnt/media/"
 FFPROBE = ["podman", "exec", "jellyfin", "/usr/lib/jellyfin-ffmpeg/ffprobe"]
+# Niced inside the container: podman exec processes descend from conmon, not
+# from this script, so the calling unit's Nice= never reaches them.
+FFMPEG = ["podman", "exec", "jellyfin", "nice", "-n", "19", "/usr/lib/jellyfin-ffmpeg/ffmpeg"]
 
 # ISO 639-2/T codes some muxers write instead of the /B codes Jellyfin and mkvmerge use.
 LANGUAGE_ALIASES = {
@@ -82,23 +96,51 @@ ODD_FPS = """v.RealFrameRate is not null and not exists (
                  union all select 30 union all select 50 union all select 59.94 union all select 60)
   where abs(v.RealFrameRate - r) < 0.01)"""
 IMAGE_SUBS = "('pgssub', 'hdmv_pgs_subtitle', 'dvdsub', 'dvd_subtitle', 'dvbsub', 'vobsub')"
+DV_INVALID = "((v.DvProfile = 8 and coalesce(v.DvBlSignalCompatibilityId, -1) not in (1, 2, 4)) or v.DvProfile = 7)"
+HI10P = "(v.Codec = 'h264' and (v.BitDepth >= 10 or v.Profile like 'High 10%'))"
+# Video a typical hardware client cannot direct play: the stream transcodes,
+# and with it any audio HLS cannot carry.
+VIDEO_TRANSCODE_RISK = f"({DV_INVALID} or {HI10P} or v.Codec not in ('h264', 'hevc', 'vp9'))"
 
 # (key, title, query). Each query returns one text column, one finding per row.
 # Named parameters: :keep_subs is a JSON array of subtitle languages.
 SQL_CHECKS: list[tuple[str, str, str]] = [
     ("dv_invalid", "Dolby Vision Jellyfin classes as invalid (P8 compat id not 1/2/4) or with an enhancement layer (P7)",
-     """select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?')
+     f"""select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?')
+         from items i join v on v.ItemId = i.Id where {DV_INVALID} order by 1"""),
+    ("dv_colour_tags", "Dolby Vision P8/P10 with base-layer colour tags newer Jellyfin releases reject"
+                       " (needs PQ, or HLG for compat 4, with bt2020 primaries and bt2020nc matrix)",
+     """select i.Title || ' -- P' || v.DvProfile || ' compat ' || coalesce(v.DvBlSignalCompatibilityId, '?') || ': '
+               || coalesce(nullif(v.ColorTransfer, ''), '?') || '/' || coalesce(nullif(v.ColorPrimaries, ''), '?')
+               || '/' || coalesce(nullif(v.ColorSpace, ''), '?')
         from items i join v on v.ItemId = i.Id
-        where (v.DvProfile = 8 and coalesce(v.DvBlSignalCompatibilityId, -1) not in (1, 2, 4)) or v.DvProfile = 7
+        where v.DvProfile in (8, 10) and coalesce(v.DvBlSignalCompatibilityId, -1) != 2
+          and (coalesce(v.ColorTransfer, '') != case when v.DvBlSignalCompatibilityId = 4
+                                                     then 'arib-std-b67' else 'smpte2084' end
+               or coalesce(v.ColorPrimaries, '') != 'bt2020' or coalesce(v.ColorSpace, '') != 'bt2020nc')
         order by 1"""),
-    ("video_codec", "Video codec other than H.264/HEVC/VP9",
+    ("video_codec", "Video codec other than H.264/HEVC/VP9 (AV1, MPEG-4 ASP, ... need a software decoder or a transcode)",
      """select v.Codec || coalesce(' ' || nullif(v.Profile, ''), '') || ': ' || count(*) || ' -- e.g. ' || min(i.Title)
         from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')
         group by v.Codec, v.Profile order by count(*) desc"""),
-    ("hi10p", "10-bit H.264 (Hi10P has no hardware decode)",
-     """select i.Show || ': ' || count(*) from items i join v on v.ItemId = i.Id
-        where v.Codec = 'h264' and (v.BitDepth >= 10 or v.Profile like 'High 10%')
-        group by i.Show order by count(*) desc"""),
+    ("hi10p", "10-bit H.264 (informational: no hardware decode, so clients decode in software or transcode)",
+     f"""select i.Show || ': ' || count(*) from items i join v on v.ItemId = i.Id where {HI10P}
+         group by i.Show order by count(*) desc"""),
+    ("truehd_at_risk", "TrueHD on a file whose video is likely to transcode (HLS cannot carry TrueHD, so Atmos is lost)",
+     f"""select i.Title || ' -- ' || v.Codec || coalesce(' P' || v.DvProfile, '') || ', '
+               || (select group_concat(distinct coalesce(nullif(a.Profile, ''), a.Codec)) from a
+                   where a.ItemId = i.Id and a.Codec = 'truehd')
+         from items i join v on v.ItemId = i.Id
+         where {VIDEO_TRANSCODE_RISK} and exists (select 1 from a where a.ItemId = i.Id and a.Codec = 'truehd')
+         order by 1"""),
+    ("frame_rate_mismatch", "Header frame rate differs from the average (variable rate or a field-rate header;"
+                            " refresh-rate switching picks the wrong mode)",
+     """select i.Show || ': header ' || printf('%.3f', v.RealFrameRate) || ', average '
+               || printf('%.3f', min(v.AverageFrameRate)) || case when max(v.AverageFrameRate) - min(v.AverageFrameRate) > 0.001
+                  then '-' || printf('%.3f', max(v.AverageFrameRate)) else '' end || ' x' || count(*)
+        from items i join v on v.ItemId = i.Id
+        where v.AverageFrameRate > 0 and v.RealFrameRate > 0 and abs(v.AverageFrameRate - v.RealFrameRate) > 0.05
+        group by i.Show, round(v.RealFrameRate, 2) order by count(*) desc"""),
     ("interlaced", "Interlaced video",
      """select i.Show || ': ' || count(*) from items i join v on v.ItemId = i.Id where v.IsInterlaced = 1
         group by i.Show order by count(*) desc"""),
@@ -281,15 +323,57 @@ def original_language_findings(
 # --- Sonarr / Radarr --------------------------------------------------------
 
 
-def arr_get(service: str, base: str, path: str) -> Any:
-    """GET a Sonarr/Radarr API path, reading the key from the service's config.xml."""
+def load_config() -> dict[str, str]:
+    with open(CONFIG) as config:
+        return json.load(config)
+
+
+def http_json(url: str, headers: dict[str, str], method: str = "GET", body: Any = None) -> Any:
+    """Send a JSON request and decode the reply (None when the body is empty)."""
+    data = json.dumps(body).encode() if body is not None else None
+    headers = headers | {"Accept": "application/json", "Content-Type": "application/json"}
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=60) as response:
+        payload = response.read()
+    return json.loads(payload) if payload else None
+
+
+def arr_request(service: str, base: str, path: str, method: str = "GET", body: Any = None) -> Any:
+    """Call a Sonarr/Radarr API path, reading the key from the service's config.xml."""
     config = f"/mnt/services/{service}/config.xml"
     key = ET.parse(config).findtext("ApiKey")
     if not key:
         raise RuntimeError(f"{config} has no ApiKey")
-    request = urllib.request.Request(base + path, headers={"X-Api-Key": key, "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+    return http_json(base + path, {"X-Api-Key": key}, method, body)
+
+
+def arr_get(service: str, base: str, path: str) -> Any:
+    return arr_request(service, base, path)
+
+
+def jellyfin_request(config: dict[str, str], path: str, method: str = "GET", body: Any = None) -> Any:
+    """Call the Jellyfin API with the configured API key, read from its database."""
+    with sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True) as conn:
+        row = conn.execute("select AccessToken from ApiKeys where Name = ?", (config["jellyfin_api_key"],)).fetchone()
+    if not row:
+        raise RuntimeError(f"Jellyfin has no API key named {config['jellyfin_api_key']!r}")
+    headers = {"Authorization": f'MediaBrowser Token="{row[0]}"'}
+    return http_json(config["jellyfin"] + path, headers, method, body)
+
+
+def session_findings(sessions: list[dict[str, Any]]) -> list[str]:
+    """Why each active Jellyfin session transcodes, from its TranscodingInfo."""
+    lines = []
+    for session in sessions:
+        info, item = session.get("TranscodingInfo"), session.get("NowPlayingItem")
+        if not info or not item:
+            continue
+        name = " - ".join(filter(None, (item.get("SeriesName"), item.get("Name"))))
+        reasons = ", ".join(info.get("TranscodeReasons") or []) or "no reason given"
+        video = "video direct" if info.get("IsVideoDirect") else f"video {info.get('VideoCodec')}"
+        audio = "audio direct" if info.get("IsAudioDirect") else f"audio {info.get('AudioCodec')}"
+        lines.append(f"{session.get('Client')} on {session.get('DeviceName')}: {name} -- {reasons} ({video}, {audio})")
+    return lines
 
 
 class ArrLibrary:
@@ -370,15 +454,107 @@ def file_findings(paths: Iterable[str]) -> dict[str, list[str]]:
 
 
 def orphan_trickplay(root: str) -> list[str]:
-    """Folders holding trickplay images whose media file is gone (upgraded, renamed, or deleted)."""
-    orphans: collections.Counter[str] = collections.Counter()
+    """Trickplay folders (relative to root) whose media file is gone: upgraded, renamed, or deleted."""
+    orphans = []
     for directory, subdirs, files in os.walk(root):
         stems = {Path(name).stem for name in files}
         for name in [d for d in subdirs if d.endswith(".trickplay")]:
             subdirs.remove(name)
             if name.removesuffix(".trickplay") not in stems:
-                orphans[os.path.relpath(directory, root)] += 1
-    return [f"{folder}: {n}" for folder, n in sorted(orphans.items())]
+                orphans.append(os.path.relpath(os.path.join(directory, name), root))
+    return sorted(orphans)
+
+
+TEXT_SUBTITLES = {".srt", ".ass", ".ssa", ".vtt"}
+
+
+def is_utf8(data: bytes) -> bool:
+    """True for UTF-8, with or without a BOM (the BOM is itself valid UTF-8)."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def non_utf8_subtitles(root: str) -> list[str]:
+    """Sidecar text subtitles (relative to root) that are not UTF-8: clients show them as mojibake."""
+    bad = []
+    for directory, subdirs, files in os.walk(root):
+        subdirs[:] = [d for d in subdirs if not d.endswith(".trickplay")]
+        for name in files:
+            # ._ files are macOS AppleDouble metadata, not subtitles.
+            if Path(name).suffix.lower() in TEXT_SUBTITLES and not name.startswith("._"):
+                path = os.path.join(directory, name)
+                with open(path, "rb") as f:
+                    if not is_utf8(f.read()):
+                        bad.append(os.path.relpath(path, root))
+    return sorted(bad)
+
+
+# --- Decode check -----------------------------------------------------------
+
+
+def file_signature(path: str) -> list[int]:
+    """Size and mtime: a changed file is decoded again."""
+    stat = os.stat(host_path(path))
+    return [stat.st_size, int(stat.st_mtime)]
+
+
+def decode_queue(paths: Iterable[str], cache: dict[str, Any], signature: Callable[[str], list[int]]) -> list[str]:
+    """Files without a current decode result, never-checked ones first."""
+    stale = [path for path in paths if (cache.get(path) or {}).get("signature") != signature(path)]
+    return sorted(stale, key=lambda path: (path in cache, path))
+
+
+def decode_errors(path: str) -> list[str]:
+    """First error lines from decoding the video and audio streams through Jellyfin's ffmpeg."""
+    result = subprocess.run(
+        [*FFMPEG, "-nostdin", "-v", "error", "-i", path, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    errors = [line.strip() for line in result.stderr.splitlines() if line.strip()][:5]
+    if result.returncode and not errors:
+        errors = [f"ffmpeg exited {result.returncode}"]
+    return errors
+
+
+def save_json_atomic(path: str, data: Any) -> None:
+    """Write beside the target and rename, so an interrupted run never leaves a torn cache."""
+    directory = os.path.dirname(path)
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False, suffix=".tmp") as tmp:
+        json.dump(data, tmp)
+    os.replace(tmp.name, path)
+
+
+def load_decode_cache(path: str) -> dict[str, Any]:
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def run_decode_check(paths: list[str], cache_path: str, deadline: float, today: str) -> int:
+    """Decode queued files until the deadline (time.monotonic), saving after each; returns how many ran."""
+    cache = load_decode_cache(cache_path)
+    checked = 0
+    for path in decode_queue(paths, cache, file_signature):
+        if time.monotonic() >= deadline:
+            break
+        cache[path] = {"signature": file_signature(path), "errors": decode_errors(path), "checked": today}
+        save_json_atomic(cache_path, cache)
+        checked += 1
+    return checked
+
+
+def decode_findings(paths: list[str], cache: dict[str, Any]) -> tuple[str, list[str]]:
+    """(coverage summary, files with decode errors) for the current files."""
+    current = [path for path in paths if path in cache]
+    failed = [f"{path} -- {'; '.join(cache[path]['errors'])}" for path in current if cache[path]["errors"]]
+    return f"{len(current)} of {len(paths)} files decoded at least once", failed
 
 
 # --- Frame rate measurement -------------------------------------------------
@@ -490,8 +666,24 @@ def print_section(key: str, title: str, lines: list[str], limit: int) -> None:
         print(f"   ... {len(lines) - len(shown)} more (--limit 0 for all)")
 
 
+def existing_paths(conn: sqlite3.Connection) -> list[str]:
+    return [path for (path,) in conn.execute("select Path from items order by Path") if os.path.exists(host_path(path))]
+
+
+def decode(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
+    deadline = time.monotonic() + args.decode_minutes * 60
+    today = datetime.date.today().isoformat()
+    checked = run_decode_check(existing_paths(conn), DECODE_CACHE, deadline, today)
+    print(f"Decode check: {checked} files decoded in this run")
+
+
 def audit(args: argparse.Namespace) -> None:
     conn = connect(JELLYFIN_DB)
+    if args.decode_minutes:
+        decode(args, conn)
+    if args.decode_only:
+        return
+    config = load_config()
     print(f"Library: {library_summary(conn)}")
     for key, title, lines in run_sql_checks(conn, args.subtitle_languages.split(",")):
         print_section(key, title, lines, args.limit)
@@ -499,8 +691,7 @@ def audit(args: argparse.Namespace) -> None:
     if args.measure_fps:
         print_section("fps_measured", "Measured frame rate of the odd_fps files", fps_findings(conn), args.limit)
 
-    with open(CONFIG) as config:
-        arr = ArrLibrary.fetch(json.load(config))
+    arr = ArrLibrary.fetch(config)
     jellyfin_paths = dict(conn.execute("select Path, Show from items"))
     language = original_language_findings(audio_tracks(conn), arr.original_language)
     print_section(
@@ -518,9 +709,23 @@ def audit(args: argparse.Namespace) -> None:
     print_section("missing_file", "In Jellyfin, missing on disk (rescan pending?)", files["missing_file"], args.limit)
     print_section(
         "orphan_trickplay",
-        "Folders with stale trickplay data (media file gone)",
+        "Trickplay folders whose media file is gone (media_fix trickplay removes them)",
         orphan_trickplay(HOST_MEDIA),
         args.limit,
+    )
+    print_section(
+        "subtitle_encoding",
+        "Sidecar subtitles that are not UTF-8 (media_fix subtitles converts them)",
+        non_utf8_subtitles(HOST_MEDIA),
+        args.limit,
+    )
+    coverage, failed = decode_findings(existing_paths(conn), load_decode_cache(DECODE_CACHE))
+    print_section("decode_errors", f"Files ffmpeg could not decode cleanly ({coverage})", failed, args.limit)
+    print_section(
+        "active_transcodes",
+        "Sessions transcoding now, with Jellyfin's reasons",
+        session_findings(jellyfin_request(config, "/Sessions?activeWithinSeconds=600")),
+        0,
     )
 
     journal = subprocess.Popen(
@@ -552,6 +757,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="measure the real frame rate of files with an unusual one (reads every video packet; slow)",
     )
+    parser.add_argument(
+        "--decode-minutes",
+        type=int,
+        default=0,
+        help="first decode files with no current result, for up to this many minutes (resumes across runs)",
+    )
+    parser.add_argument("--decode-only", action="store_true", help="run only the decode check, without the report")
     return parser.parse_args(argv)
 
 

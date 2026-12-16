@@ -15,7 +15,7 @@ create table BaseItems (Id text, Type text, Path text, Name text, Overview text,
   ProductionYear integer, IsVirtualItem integer default 0);
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Codec text,
   Profile text, Level real, BitDepth integer, IsInterlaced integer default 0, RealFrameRate real,
-  DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
+  AverageFrameRate real, ColorTransfer text, ColorPrimaries text, ColorSpace text, DvProfile integer, DvBlSignalCompatibilityId integer, ElPresentFlag integer, Language text,
   IsDefault integer default 0, IsForced integer default 0, IsExternal integer default 0, Title text);
 create table BaseItemProviders (ItemId text, ProviderId text, ProviderValue text);
 create table BaseItemImageInfos (ItemId text, ImageType integer);
@@ -47,7 +47,11 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     with sqlite3.connect(path) as db:
         db.executescript(SCHEMA)
         add_item(db, "Clean")
-        add_stream(db, "Clean", 0, 1, "hevc", RealFrameRate=23.976, DvProfile=8, DvBlSignalCompatibilityId=1)
+        add_stream(
+            db, "Clean", 0, 1, "hevc", RealFrameRate=23.976, AverageFrameRate=23.976, DvProfile=8,
+            DvBlSignalCompatibilityId=1, ColorTransfer="smpte2084", ColorPrimaries="bt2020", ColorSpace="bt2020nc",
+        )  # fmt: skip
+        add_stream(db, "Clean", 4, 0, "truehd", Language="eng", Profile="Dolby TrueHD + Dolby Atmos")
         add_stream(db, "Clean", 1, 0, "eac3", Language="eng", IsDefault=1)
         add_stream(db, "Clean", 2, 0, "ac3", Language="eng", Title="Commentary")
         add_stream(db, "Clean", 3, 2, "subrip", Language="fra", IsDefault=1)  # /T spelling of an allowed language
@@ -64,7 +68,9 @@ def library(tmp_path: Path) -> sqlite3.Connection:
             add_stream(db, item_id, 2, 2, "ass", Language="eng")
 
         add_item(db, "Dubbed", Path="/media/Dubbed.avi")
-        add_stream(db, "Dubbed", 0, 1, "mpeg4", Profile="Advanced Simple Profile", RealFrameRate=25.0)
+        add_stream(
+            db, "Dubbed", 0, 1, "mpeg4", Profile="Advanced Simple Profile", RealFrameRate=50.0, AverageFrameRate=25.0
+        )
         add_stream(db, "Dubbed", 1, 0, "ac3", Language="fre", IsDefault=1)
         add_stream(db, "Dubbed", 2, 0, "vorbis", Language="jpn")
         add_stream(db, "Dubbed", 3, 2, "PGSSUB", Language="chi", IsForced=1)
@@ -88,6 +94,9 @@ def test_connect_opens_the_database_read_only(library: sqlite3.Connection) -> No
 def test_sql_checks_report_each_seeded_defect(library: sqlite3.Connection) -> None:
     result = findings(library)
     assert result["dv_invalid"] == ["Dovi -- P8 compat 6"]
+    assert result["dv_colour_tags"] == ["Dovi -- P8 compat 6: ?/?/?"]
+    assert result["truehd_at_risk"] == ["Dovi -- hevc P8, truehd"]
+    assert result["frame_rate_mismatch"] == ["Dubbed: header 50.000, average 25.000 x1"]
     assert result["video_codec"] == ["mpeg4 Advanced Simple Profile: 1 -- e.g. Dubbed"]
     assert result["hi10p"] == ["Anime: 3"]
     assert result["odd_fps"] == ["Anime: 23.810 fps x3"]
@@ -163,7 +172,49 @@ def test_orphan_trickplay_lists_folders_with_stale_previews(tmp_path: Path) -> N
     (movie / "Film [2160p].trickplay" / "320").mkdir(parents=True)
     (movie / "Film [1080p].trickplay").mkdir()
     (movie / "Film [720p].trickplay").mkdir()
-    assert audit.orphan_trickplay(str(tmp_path)) == ["Movies/Film: 2"]
+    assert audit.orphan_trickplay(str(tmp_path)) == [
+        "Movies/Film/Film [1080p].trickplay",
+        "Movies/Film/Film [720p].trickplay",
+    ]
+
+
+def test_decode_queue_puts_unchecked_files_first_and_skips_current_ones() -> None:
+    cache = {"/b.mkv": {"signature": [1, 1]}, "/c.mkv": {"signature": [9, 9]}}
+    signatures = {"/a.mkv": [5, 5], "/b.mkv": [1, 1], "/c.mkv": [2, 2]}
+    assert audit.decode_queue(["/c.mkv", "/b.mkv", "/a.mkv"], cache, signatures.__getitem__) == ["/a.mkv", "/c.mkv"]
+
+
+def test_decode_cache_round_trip_and_findings(tmp_path: Path) -> None:
+    path = str(tmp_path / "decode.json")
+    assert audit.load_decode_cache(path) == {}
+    audit.save_json_atomic(path, {"/a.mkv": {"errors": ["moov atom not found"]}, "/b.mkv": {"errors": []}})
+    cache = audit.load_decode_cache(path)
+    assert audit.decode_findings(["/a.mkv", "/b.mkv", "/new.mkv"], cache) == (
+        "2 of 3 files decoded at least once",
+        ["/a.mkv -- moov atom not found"],
+    )
+    assert [p.name for p in tmp_path.iterdir()] == ["decode.json"]
+
+
+def test_session_findings_report_transcode_reasons() -> None:
+    sessions = [
+        {"Client": "Web", "DeviceName": "Firefox", "NowPlayingItem": {"Name": "Idle"}},
+        {
+            "Client": "Wholphin",
+            "DeviceName": "Shield",
+            "NowPlayingItem": {"SeriesName": "Show", "Name": "Pilot"},
+            "TranscodingInfo": {
+                "TranscodeReasons": ["VideoRangeTypeNotSupported", "AudioCodecNotSupported"],
+                "IsVideoDirect": False,
+                "VideoCodec": "hevc",
+                "IsAudioDirect": False,
+                "AudioCodec": "aac",
+            },
+        },
+    ]
+    assert audit.session_findings(sessions) == [
+        "Wholphin on Shield: Show - Pilot -- VideoRangeTypeNotSupported, AudioCodecNotSupported (video hevc, audio aac)"
+    ]
 
 
 @pytest.mark.parametrize("duration", [41708333, None])
@@ -202,3 +253,14 @@ def test_journal_findings_summarise_transcodes_and_clients() -> None:
 def test_describe_transcode_flags_tonemap_and_burn_in() -> None:
     args = '-i file:"/m/b.mkv" -codec:v:0 hevc_qsv -vf "tonemap_vaapi,subtitles=x" -codec:a:0 copy -f hls '
     assert audit.describe_transcode(args) == ("b.mkv", "video hevc_qsv + SDR tonemap + subtitle burn-in, audio copy")
+
+
+def test_non_utf8_subtitles_flags_legacy_encodings_only(tmp_path: Path) -> None:
+    show = tmp_path / "TV" / "Show"
+    (show / "e1.trickplay").mkdir(parents=True)
+    (show / "e1.fr.srt").write_bytes("1\r\n00:00:01,000 --> 00:00:02,000\r\nGarçon\r\n".encode("cp1252"))
+    (show / "e1.en.srt").write_bytes("﻿plain".encode())
+    (show / "e1.ja.ass").write_text("日本語", encoding="utf-8")
+    (show / "._e1.fr.srt").write_bytes(b"\x00\x05\x16\x07\xff")
+    (show / "e1.trickplay" / "x.srt").write_bytes(b"\xff")
+    assert audit.non_utf8_subtitles(str(tmp_path)) == ["TV/Show/e1.fr.srt"]

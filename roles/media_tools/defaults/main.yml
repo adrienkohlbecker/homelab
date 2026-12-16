@@ -1,0 +1,4 @@
+---
+# Name of the Jellyfin API key (Dashboard > API Keys) media_audit and media_fix
+# use for sessions and library rescans.
+media_tools_jellyfin_api_key_name: Homelab ansible

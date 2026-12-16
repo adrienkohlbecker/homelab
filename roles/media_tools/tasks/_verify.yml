@@ -42,6 +42,22 @@
 - name: Media_audit lists its options
   assert:
     that:
-      - "'--measure-fps' in media_tools_verify_help.stdout"
+      - "'--decode-minutes' in media_tools_verify_help.stdout"
+  tags:
+    - media_tools
+
+# media_fix imports media_audit through its symlink, so this also proves the
+# module resolves from /usr/local/sbin.
+- name: Media_fix starts under the host python
+  command: /usr/local/sbin/media_fix remux --help
+  register: media_tools_verify_fix_help
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Media_fix lists its remux options
+  assert:
+    that:
+      - "'--allow-packet-delta' in media_tools_verify_fix_help.stdout"
   tags:
     - media_tools

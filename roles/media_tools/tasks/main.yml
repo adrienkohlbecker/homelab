@@ -1,7 +1,9 @@
 ---
-# Operator tools for the media library: MKVToolNix for header edits and
-# remuxes, and media_audit, a read-only report of direct-play risks, track
-# flags, and Sonarr/Radarr drift (run it with `mise run media:audit`).
+# Operator tools for the media library: MKVToolNix, media_audit (a report of
+# direct-play risks, track flags, and Sonarr/Radarr drift; `mise run
+# media:audit`), and media_fix (header edits and remuxes, dry run by default).
+# A nightly timer decodes files incrementally so the audit can report
+# corrupt or truncated imports.
 - name: Install MKVToolNix
   apt:
     pkg: mkvtoolnix
@@ -11,15 +13,47 @@
   tags:
     - media_tools
 
-- name: Install media_audit
+- name: Create media_tools directories
+  file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /opt/media_tools, mode: "0755" }
+    - { path: /var/lib/media_audit, mode: "0700" }
+  become: true
+  tags:
+    - media_tools
+
+# media_fix imports media_audit, which Python finds beside the symlink's
+# target: it resolves a script symlink before adding its directory to sys.path.
+- name: Install media_tools scripts
   copy:
-    src: media_audit.py
-    dest: /usr/local/sbin/media_audit
+    src: "{{ item }}.py"
+    dest: /opt/media_tools/{{ item }}.py
     owner: root
     group: root
     mode: "0755"
     backup: true
     validate: python3 -m py_compile %s
+  loop:
+    - media_audit
+    - media_fix
+  become: true
+  tags:
+    - media_tools
+
+- name: Link media_tools commands
+  file:
+    src: /opt/media_tools/{{ item }}.py
+    dest: /usr/local/sbin/{{ item }}
+    state: link
+    force: true
+  loop:
+    - media_audit
+    - media_fix
   become: true
   tags:
     - media_tools
@@ -37,6 +71,25 @@
     media_tools_audit_config:
       sonarr: "http://127.0.0.1:{{ service_ports.sonarr }}/api/v3"
       radarr: "http://127.0.0.1:{{ service_ports.radarr }}/api/v3"
+      jellyfin: "http://127.0.0.1:{{ service_ports.jellyfin }}"
+      jellyfin_api_key: "{{ media_tools_jellyfin_api_key_name }}"
   become: true
+  tags:
+    - media_tools
+
+- name: Schedule the incremental media decode check
+  import_role:
+    name: systemd_timer
+    tasks_from: install
+  vars:
+    systemd_timer_args:
+      name: media_decode_check
+      description: Decode not-yet-checked media files for media_audit
+      # 03:30, after the 02:00 snapshot jobs. ffmpeg runs niced inside the
+      # Jellyfin container (see FFMPEG in media_audit), and the two-hour budget
+      # can overrun by one file, hence the longer timeout.
+      on_calendar: "*-*-* 03:30:00"
+      exec_start: /usr/local/sbin/media_audit --decode-only --decode-minutes 120
+      timeout_start_sec: 4h
   tags:
     - media_tools

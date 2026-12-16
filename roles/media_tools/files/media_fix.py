@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""Repairs for issues media_audit reports, without re-encoding anything.
+
+Every subcommand that changes files prints its plan and changes nothing unless
+given --apply. Paths may be host paths (/mnt/media/...) or the container paths
+Jellyfin and the arrs use (/media/...). The media dataset has no snapshots, so
+a remux checks every video packet survived before it replaces the source.
+
+  tracks     default/forced flags: original-language audio default (from
+             Sonarr/Radarr), no default or forced subtitles outside the kept
+             languages
+  fps        set the Matroska video DefaultDuration (the frame rate players read)
+  remux      repackage into Matroska (MP4, MPEG-TS, mislabelled files), optionally
+             setting the frame rate and track language
+  dovi       show or patch the Dolby Vision BL signal compatibility id
+  subtitles  re-encode non-UTF-8 sidecar subtitles as UTF-8 (originals kept
+             under /var/lib/media_audit/subtitle_backups)
+  trickplay  delete trickplay folders whose media file is gone
+  redownload have Sonarr/Radarr replace what no repair fixes (Xvid, Hi10P,
+             AVI, decode errors). It never deletes the current file: --apply
+             monitors the item and runs the arr's own search, which grabs only
+             a better-scoring release, so without one the item stays in
+             Wanted > Cutoff Unmet for RSS to upgrade later; --grab instead
+             picks the best release now, skipping titles matching --exclude.
+  rescan     ask Sonarr, Radarr, and Jellyfin to rescan after changes
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import media_audit as audit
+
+SECONDARY_AUDIO = audit.SECONDARY_AUDIO
+
+
+def container_path(path: str) -> str:
+    return audit.CONTAINER_MEDIA + path.removeprefix(audit.HOST_MEDIA) if path.startswith(audit.HOST_MEDIA) else path
+
+
+def parse_rate(rate: str) -> tuple[int, int]:
+    num, _, den = rate.partition("/")
+    return int(num), int(den or 1)
+
+
+def default_duration_ns(rate: tuple[int, int]) -> int:
+    return round(1e9 * rate[1] / rate[0])
+
+
+def mkv(*args: str) -> str:
+    """Run an MKVToolNix command; exit status 1 means warnings only."""
+    result = subprocess.run(list(args), capture_output=True, text=True, check=False)
+    if result.returncode > 1:
+        raise RuntimeError(f"{args[0]} failed: {result.stdout.strip()} {result.stderr.strip()}")
+    return result.stdout
+
+
+# --- tracks -------------------------------------------------------------------
+
+
+def plan_tracks(
+    info: dict[str, Any], target: str | None, keep_subs: set[str], tag_single: bool
+) -> tuple[dict[int, list[str]], list[str]]:
+    """mkvpropedit edits, keyed by track number, and notes for one file's `mkvmerge -J` output.
+
+    target: the original language (ISO 639-2/B). Its first main track becomes the
+    only default audio when the current default is another language or several
+    tracks are default. tag_single: tag a lone untagged audio track with target.
+    Subtitles outside keep_subs lose default and forced; untagged subtitle
+    defaults go too when the audio default moves.
+    """
+    edits: dict[int, list[str]] = {}
+    notes: list[str] = []
+
+    def set_prop(track: dict[str, Any], prop: str, value: Any) -> None:
+        # Track number, not UID: some muxers omit TrackUID.
+        edits.setdefault(track["properties"]["number"], []).append(f"{prop}={value}")
+
+    def lang(track: dict[str, Any]) -> str:
+        return audit.normalise_language(track["properties"].get("language"))
+
+    audio = [t for t in info["tracks"] if t["type"] == "audio"]
+    defaults = [t for t in audio if t["properties"].get("default_track")]
+    audio_moved = False
+    if target and (len(defaults) != 1 or lang(defaults[0]) != target):
+        main = [
+            t
+            for t in audio
+            if lang(t) in (target, "mul")
+            and not any(m in (t["properties"].get("track_name") or "").lower() for m in SECONDARY_AUDIO)
+        ]
+        if main:
+            for track in audio:
+                want = int(track is main[0])
+                if int(bool(track["properties"].get("default_track"))) != want:
+                    set_prop(track, "flag-default", want)
+            audio_moved = bool(edits)
+            if audio_moved:
+                notes.append(f"audio default -> {lang(main[0])} track {main[0]['properties']['number']}")
+        elif not all(lang(t) in audit.UNTAGGED for t in audio):
+            # All-untagged audio gives nothing to choose between; only tag_single acts on it.
+            notes.append(f"no {target} audio track; audio left alone")
+    if target and tag_single and len(audio) == 1 and lang(audio[0]) in audit.UNTAGGED:
+        set_prop(audio[0], "language", target)
+        notes.append(f"untagged audio -> {target}")
+
+    for track in (t for t in info["tracks"] if t["type"] == "subtitles"):
+        props, sub_lang = track["properties"], lang(track)
+        foreign = sub_lang not in keep_subs
+        if props.get("forced_track") and foreign:
+            set_prop(track, "flag-forced", 0)
+            notes.append(f"{sub_lang} subtitle unforced")
+        if props.get("default_track") and (foreign or (audio_moved and sub_lang in audit.UNTAGGED)):
+            set_prop(track, "flag-default", 0)
+            notes.append(f"{sub_lang} subtitle not default")
+    return edits, notes
+
+
+def propedit_args(path: str, edits: dict[int, list[str]]) -> list[str]:
+    args = ["mkvpropedit", "--quiet", path]
+    for number, props in sorted(edits.items()):
+        args += ["--edit", f"track:@{number}"]
+        for prop in props:
+            args += ["--set", prop]
+    return args
+
+
+def library_mkvs(prefixes: list[str]) -> Iterator[str]:
+    conn = audit.connect(audit.JELLYFIN_DB)
+    wanted = [container_path(p) for p in prefixes]
+    for (path,) in conn.execute("select Path from items where Ext = 'mkv' order by Path"):
+        if not wanted or any(path.startswith(p) for p in wanted):
+            yield path
+
+
+def cmd_tracks(args: argparse.Namespace) -> None:
+    arr = audit.ArrLibrary.fetch(audit.load_config())
+    keep = {audit.normalise_language(c) for c in args.subtitle_languages.split(",")} | {"und"}
+    changed = 0
+    for path in library_mkvs(args.paths):
+        name = arr.original_language(path)
+        target = audit.LANGUAGE_CODES.get(name) if name else None
+        host = audit.host_path(path)
+        info = json.loads(mkv("mkvmerge", "-J", host))
+        if info["container"]["type"] != "Matroska":
+            print(f"{path}\n    skipped: {info['container']['type']}, not Matroska (media_fix remux)")
+            continue
+        edits, notes = plan_tracks(info, target, keep, args.tag_single_untagged)
+        if notes:
+            print(f"{path}\n    " + "; ".join(notes), flush=True)
+        if edits:
+            changed += 1
+            if args.apply:
+                mkv(*propedit_args(host, edits))
+    print(f"{changed} files {'changed' if args.apply else 'to change (rerun with --apply)'}")
+
+
+# --- fps / remux --------------------------------------------------------------
+
+
+def probe_video(path: str) -> tuple[int, float]:
+    """(video packet count, container duration in seconds) via Jellyfin's ffprobe."""
+    common = [*audit.FFPROBE, "-v", "error", "-of", "json"]
+    stream = json.loads(
+        subprocess.run(
+            [*common, "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", path],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )["streams"][0]
+    fmt = json.loads(
+        subprocess.run(
+            [*common, "-show_entries", "format=duration", path], check=True, capture_output=True, text=True
+        ).stdout
+    )["format"]
+    return int(stream["nb_read_packets"]), float(fmt["duration"])
+
+
+def nearest_rate(path: str) -> tuple[int, int]:
+    measured = audit.measured_fps(container_path(path))
+    return min(audit.STANDARD_FPS, key=lambda rate: abs(rate[0] / rate[1] - measured))
+
+
+def cmd_fps(args: argparse.Namespace) -> None:
+    for path in args.paths:
+        host = audit.host_path(container_path(path))
+        if Path(host).suffix.lower() != ".mkv":
+            print(f"{path}: not Matroska; use media_fix remux --rate")
+            continue
+        rate = parse_rate(args.rate) if args.rate else nearest_rate(path)
+        ns = default_duration_ns(rate)
+        print(f"{path}: video DefaultDuration -> {ns} ns ({rate[0]}/{rate[1]} fps)")
+        if args.apply:
+            mkv("mkvpropedit", "--quiet", host, "--edit", "track:v1", "--set", f"default-duration={ns}")
+
+
+def remux_one(path: str, rate: tuple[int, int] | None, language: str | None, packet_delta: int, apply: bool) -> None:
+    source = Path(audit.host_path(container_path(path)))
+    target = source.with_suffix(".mkv")
+    if target != source and target.exists():
+        raise RuntimeError(f"{target} already exists")
+    plan = f"{source.name} -> {target.name}" + (f", {rate[0]}/{rate[1]} fps" if rate else "")
+    plan += f", tracks tagged {language}" if language else ""
+    if not apply:
+        print(f"would remux {plan}")
+        return
+    tmp = source.with_suffix(".remux.tmp")
+    try:
+        mkv("mkvmerge", "--quiet", "-o", str(tmp), *(["--language", f"-1:{language}"] if language else []), str(source))
+        if rate:
+            ns = default_duration_ns(rate)
+            mkv("mkvpropedit", "--quiet", str(tmp), "--edit", "track:v1", "--set", f"default-duration={ns}")
+        old_packets, old_duration = probe_video(container_path(str(source)))
+        new_packets, new_duration = probe_video(container_path(str(tmp)))
+        # Every video frame must survive; MKV durations differ slightly because they include audio.
+        if abs(old_packets - new_packets) > packet_delta or abs(old_duration - new_duration) >= 3:
+            raise RuntimeError(
+                f"{source.name}: packets {old_packets}->{new_packets}, duration {old_duration:.2f}->{new_duration:.2f};"
+                " source kept"
+            )
+        stat = source.stat()
+        os.chown(tmp, stat.st_uid, stat.st_gid)
+        os.chmod(tmp, stat.st_mode & 0o7777)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if target != source:
+        source.unlink()
+        shutil.rmtree(source.with_suffix(".trickplay"), ignore_errors=True)
+    print(f"remuxed {plan} ({new_packets} video packets)")
+
+
+def cmd_remux(args: argparse.Namespace) -> None:
+    rate = parse_rate(args.rate) if args.rate else None
+    for path in args.paths:
+        remux_one(path, rate, args.language, args.allow_packet_delta, args.apply)
+
+
+# --- dovi ---------------------------------------------------------------------
+
+
+SEGMENT, TRACKS, TRACK_ENTRY = 0x18538067, 0x1654AE6B, 0xAE
+BLOCK_ADDITION_MAPPING, ADD_ID_TYPE, ADD_ID_EXTRA = 0x41E4, 0x41E7, 0x41ED
+DOVI_TYPES = {b"dvcC", b"dvvC", b"dvwC"}
+
+
+def read_vint(f: Any, keep_marker: bool) -> tuple[int, bool]:
+    first = f.read(1)
+    if not first:
+        raise EOFError
+    length = next((n for n in range(1, 9) if first[0] & (0x80 >> (n - 1))), 0)
+    if not length:
+        raise ValueError(f"bad EBML vint at {f.tell() - 1}")
+    value = first[0] if keep_marker else first[0] & (0xFF >> length)
+    for byte in f.read(length - 1):
+        value = (value << 8) | byte
+    return value, not keep_marker and value == (1 << (7 * length)) - 1
+
+
+def children(f: Any, end: int) -> Iterator[tuple[int, int, int]]:
+    while f.tell() < end:
+        element, _ = read_vint(f, keep_marker=True)
+        size, unknown = read_vint(f, keep_marker=False)
+        start = f.tell()
+        stop = end if unknown else start + size
+        yield element, start, stop
+        f.seek(stop)
+
+
+def dovi_records(path: str) -> Iterator[tuple[str, int, bytes]]:
+    """(type, file offset, bytes) of each Dolby Vision configuration record in the track headers.
+
+    mkvpropedit cannot edit BlockAdditionMapping, so this walks the EBML tree itself.
+    """
+    with open(path, "rb") as f:
+        for element, start, stop in children(f, os.fstat(f.fileno()).st_size):
+            if element != SEGMENT:
+                continue
+            f.seek(start)
+            for child, c_start, c_stop in children(f, stop):
+                if child != TRACKS:
+                    continue
+                f.seek(c_start)
+                for entry, e_start, e_stop in children(f, c_stop):
+                    if entry != TRACK_ENTRY:
+                        continue
+                    f.seek(e_start)
+                    for field, m_start, m_stop in children(f, e_stop):
+                        if field != BLOCK_ADDITION_MAPPING:
+                            continue
+                        here = f.tell()
+                        f.seek(m_start)
+                        kind, extra = None, None
+                        for sub, s_start, s_stop in children(f, m_stop):
+                            pos = f.tell()
+                            f.seek(s_start)
+                            if sub == ADD_ID_TYPE:
+                                kind = int.from_bytes(f.read(s_stop - s_start), "big")
+                            elif sub == ADD_ID_EXTRA:
+                                extra = (s_start, f.read(s_stop - s_start))
+                            f.seek(pos)
+                        name = kind.to_bytes(4, "big") if kind else None
+                        if name in DOVI_TYPES and extra:
+                            yield name.decode(), extra[0], extra[1]
+                        f.seek(here)
+                    f.seek(e_stop)
+                return
+            return
+
+
+def describe_dovi(record: bytes) -> str:
+    profile = record[2] >> 1
+    level = ((record[2] & 1) << 5) | (record[3] >> 3)
+    rpu, el, bl = (record[3] >> 2) & 1, (record[3] >> 1) & 1, record[3] & 1
+    return (
+        f"v{record[0]}.{record[1]} profile={profile} level={level} rpu={rpu} el={el} bl={bl} "
+        f"bl_compat_id={record[4] >> 4}"
+    )
+
+
+def cmd_dovi(args: argparse.Namespace) -> None:
+    path = audit.host_path(container_path(args.path))
+    records = list(dovi_records(path))
+    if not records:
+        sys.exit("no Dolby Vision configuration record found")
+    for kind, offset, record in records:
+        print(f"{kind} @ {offset}: {record.hex()} -> {describe_dovi(record)}")
+    if args.set is None:
+        return
+    if args.expect is None:
+        sys.exit("--set needs --expect OLD")
+    if len(records) != 1:
+        sys.exit(f"expected one record, found {len(records)}; not patching")
+    _kind, offset, record = records[0]
+    if record[4] >> 4 != args.expect:
+        sys.exit(f"bl_compat_id is {record[4] >> 4}, not {args.expect}; not patching")
+    old, new = record[4], (args.set << 4) | (record[4] & 0x0F)
+    if not args.apply:
+        print(f"would patch byte {offset + 4}: {old:#04x} -> {new:#04x}")
+        return
+    fd = os.open(path, os.O_RDWR)
+    try:
+        if os.pread(fd, 1, offset + 4)[0] != old:
+            sys.exit("byte changed under us; not patching")
+        os.pwrite(fd, bytes([new]), offset + 4)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print(f"patched byte {offset + 4}: {old:#04x} -> {new:#04x} (undo: --set {args.expect} --expect {args.set})")
+
+
+# --- subtitles ----------------------------------------------------------------
+
+SUBTITLE_BACKUPS = Path("/var/lib/media_audit/subtitle_backups")
+
+
+def convert_subtitle(path: Path, rel: str, encoding: str, backup_root: Path, apply: bool) -> str:
+    """Re-encode one sidecar subtitle as UTF-8, keeping the original under backup_root/rel.
+
+    Raises UnicodeDecodeError when the bytes are not valid in `encoding`.
+    """
+    text = path.read_bytes().decode(encoding)
+    sample = next((line.strip() for line in text.splitlines() if not line.isascii()), "")
+    if not apply:
+        return f"would convert {rel} from {encoding}: {sample[:70]}"
+    backup = backup_root / rel
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, backup)
+    tmp = path.with_name(path.name + ".utf8.tmp")
+    # newline="" keeps the original line endings.
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    stat = path.stat()
+    os.chown(tmp, stat.st_uid, stat.st_gid)
+    os.chmod(tmp, stat.st_mode & 0o7777)
+    os.replace(tmp, path)
+    return f"converted {rel} from {encoding}: {sample[:70]}"
+
+
+def cmd_subtitles(args: argparse.Namespace) -> None:
+    root = audit.HOST_MEDIA
+    failed = 0
+    for rel in audit.non_utf8_subtitles(root):
+        try:
+            print(convert_subtitle(Path(root) / rel, rel, args.encoding, SUBTITLE_BACKUPS, args.apply))
+        except UnicodeDecodeError as error:
+            failed += 1
+            print(f"skipped {rel}: not valid {args.encoding} ({error.reason} at byte {error.start})")
+    if failed:
+        sys.exit(f"{failed} files need another --encoding")
+
+
+# --- trickplay / rescan -------------------------------------------------------
+
+
+def cmd_trickplay(args: argparse.Namespace) -> None:
+    stale = audit.orphan_trickplay(audit.HOST_MEDIA)
+    for folder in stale:
+        print(("removing " if args.apply else "would remove ") + folder)
+        if args.apply:
+            shutil.rmtree(os.path.join(audit.HOST_MEDIA, folder))
+    print(f"{len(stale)} stale trickplay folders")
+
+
+# --- redownload ---------------------------------------------------------------
+
+# Audit findings no header edit or remux can fix, as path queries over the audit's views.
+# Hi10P is deliberately absent: 8-bit re-releases of 10-bit anime often band
+# worse, and clients decode it in software, so it stays informational.
+REDOWNLOAD_QUERIES = {
+    "video_codec": "select i.Path from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')",
+    "container": "select Path from items where Ext not in ('mkv', 'mp4', 'm4v')",
+    "dv_el": "select i.Path from items i join v on v.ItemId = i.Id where v.DvProfile = 7",
+}
+DEFAULT_EXCLUDE = r"(?i)\b(xvid|divx|hi10p?|10.?bit.*(x264|h\.?264|avc)|(x264|h\.?264|avc).*10.?bit)\b"
+# Rejections that only say the release does not beat the current file; --grab overrides those on purpose.
+UPGRADE_REJECTION = re.compile(r"(?i)existing file|cutoff|upgrade|not wanted in profile|custom format score")
+
+
+def audit_paths(keys: list[str]) -> list[str]:
+    conn = audit.connect(audit.JELLYFIN_DB)
+    paths: set[str] = set()
+    for key in keys:
+        if key == "decode_errors":
+            cache = audit.load_decode_cache(audit.DECODE_CACHE)
+            paths |= {path for path, entry in cache.items() if entry.get("errors")}
+        else:
+            paths |= {path for (path,) in conn.execute(REDOWNLOAD_QUERIES[key])}
+    return sorted(paths)
+
+
+def pick_releases(releases: list[dict[str, Any]], wanted: set[int] | None, exclude: str) -> list[dict[str, Any]]:
+    """Best releases covering the wanted episodes (None: a movie), skipping excluded titles.
+
+    A release qualifies when every rejection only says it does not beat the
+    current file. Full-season packs come first, then higher custom format
+    score; each pick must cover an episode not covered yet.
+    """
+    pattern = re.compile(exclude)
+    usable = [
+        r
+        for r in releases
+        if r.get("downloadAllowed", True)
+        and not pattern.search(r["title"])
+        and all(UPGRADE_REJECTION.search(reason) for reason in r.get("rejections") or [])
+    ]
+    usable.sort(key=lambda r: (bool(r.get("fullSeason")), r.get("customFormatScore", 0)), reverse=True)
+    if wanted is None:
+        return usable[:1]
+    picks, covered = [], set()
+    for release in usable:
+        episodes = set(release.get("mappedEpisodeNumbers") or release.get("episodeNumbers") or [])
+        if release.get("fullSeason"):
+            episodes = set(wanted)
+        if episodes & (wanted - covered):
+            picks.append(release)
+            covered |= episodes & wanted
+        if covered >= wanted:
+            break
+    return picks
+
+
+def describe_release(release: dict[str, Any]) -> str:
+    quality = release.get("quality", {}).get("quality", {}).get("name", "?")
+    return f"{release['title']} [{quality}, score {release.get('customFormatScore', 0)}]"
+
+
+def sonarr_targets(base: str, paths: set[str]) -> dict[tuple[int, int], list[dict[str, Any]]]:
+    """Episodes whose file is one of paths, grouped by (series id, season)."""
+    targets: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for series in audit.arr_get("sonarr", base, "/series"):
+        prefix = series["path"].rstrip("/") + "/"
+        if not any(path.startswith(prefix) for path in paths):
+            continue
+        files = {
+            f["id"]: f
+            for f in audit.arr_get("sonarr", base, f"/episodefile?seriesId={series['id']}")
+            if f["path"] in paths
+        }
+        for episode in audit.arr_get("sonarr", base, f"/episode?seriesId={series['id']}"):
+            if episode.get("episodeFileId") in files:
+                episode["file"] = files[episode["episodeFileId"]]
+                episode["seriesTitle"] = series["title"]
+                targets.setdefault((series["id"], episode["seasonNumber"]), []).append(episode)
+    return targets
+
+
+def radarr_targets(base: str, paths: set[str]) -> list[dict[str, Any]]:
+    return [m for m in audit.arr_get("radarr", base, "/movie") if (m.get("movieFile") or {}).get("path") in paths]
+
+
+def file_summary(file: dict[str, Any]) -> str:
+    quality = file.get("quality", {}).get("quality", {}).get("name", "?")
+    return f"{quality}, score {file.get('customFormatScore', '?')}"
+
+
+def cmd_redownload(args: argparse.Namespace) -> None:
+    config = audit.load_config()
+    paths = {container_path(p) for p in args.paths} | set(audit_paths(args.from_audit))
+    if not paths:
+        sys.exit("no files given (paths or --from-audit)")
+    sonarr, radarr = config["sonarr"], config["radarr"]
+    found: set[str] = set()
+
+    for (series_id, season), episodes in sorted(sonarr_targets(sonarr, paths).items()):
+        found |= {e["file"]["path"] for e in episodes}
+        numbers = sorted(e["episodeNumber"] for e in episodes)
+        print(f"{episodes[0]['seriesTitle']} S{season:02d} E{','.join(map(str, numbers))}: "
+              f"{file_summary(episodes[0]['file'])}" + ("" if all(e["monitored"] for e in episodes) else ", unmonitored"))  # fmt: skip
+        if not args.apply:
+            continue
+        ids = [e["id"] for e in episodes]
+        audit.arr_request("sonarr", sonarr, "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": True})
+        if args.grab:
+            releases = audit.arr_get("sonarr", sonarr, f"/release?seriesId={series_id}&seasonNumber={season}")
+            picks = pick_releases(releases, set(numbers), args.exclude)
+            for release in picks:
+                audit.arr_request("sonarr", sonarr, "/release", "POST", {"guid": release["guid"], "indexerId": release["indexerId"]})  # fmt: skip
+                print(f"    grabbed {describe_release(release)}")
+            if not picks:
+                print("    no usable release; still monitored, so RSS can upgrade it later")
+        else:
+            audit.arr_request("sonarr", sonarr, "/command", "POST", {"name": "EpisodeSearch", "episodeIds": ids})
+            print("    search queued; without a better release it stays in Wanted > Cutoff Unmet")
+
+    for movie in radarr_targets(radarr, paths):
+        found.add(movie["movieFile"]["path"])
+        print(f"{movie['title']} ({movie.get('year')}): {file_summary(movie['movieFile'])}"
+              + ("" if movie["monitored"] else ", unmonitored"))  # fmt: skip
+        if not args.apply:
+            continue
+        audit.arr_request("radarr", radarr, "/movie/editor", "PUT", {"movieIds": [movie["id"]], "monitored": True})
+        if args.grab:
+            releases = audit.arr_get("radarr", radarr, f"/release?movieId={movie['id']}")
+            picks = pick_releases(releases, None, args.exclude)
+            for release in picks:
+                audit.arr_request("radarr", radarr, "/release", "POST", {"guid": release["guid"], "indexerId": release["indexerId"]})  # fmt: skip
+                print(f"    grabbed {describe_release(release)}")
+            if not picks:
+                print("    no usable release; still monitored, so RSS can upgrade it later")
+        else:
+            audit.arr_request("radarr", radarr, "/command", "POST", {"name": "MoviesSearch", "movieIds": [movie["id"]]})
+            print("    search queued; without a better release it stays in Wanted > Cutoff Unmet")
+
+    for path in sorted(paths - found):
+        print(f"not tracked by Sonarr/Radarr: {path}")
+    if not args.apply:
+        print("dry run: rerun with --apply to search (or --apply --grab to pick a release now)")
+
+
+def cmd_rescan(_args: argparse.Namespace) -> None:
+    config = audit.load_config()
+    audit.arr_request("sonarr", config["sonarr"], "/command", "POST", {"name": "RescanSeries"})
+    audit.arr_request("radarr", config["radarr"], "/command", "POST", {"name": "RescanMovie"})
+    audit.jellyfin_request(config, "/Library/Refresh", "POST")
+    print("rescans queued in Sonarr, Radarr, and Jellyfin")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    tracks = sub.add_parser("tracks", help="fix default/forced track flags")
+    tracks.add_argument("paths", nargs="*", help="path prefixes to limit the run (default: whole library)")
+    tracks.add_argument("--subtitle-languages", default="eng,fre", help="subtitle languages that may stay default")
+    tracks.add_argument("--tag-single-untagged", action="store_true", help="tag a lone und audio track as original")
+    tracks.set_defaults(func=cmd_tracks)
+
+    fps = sub.add_parser("fps", help="set the Matroska video frame rate")
+    fps.add_argument("paths", nargs="+")
+    fps.add_argument("--rate", help="e.g. 24000/1001; default: the standard rate nearest the measured one")
+    fps.set_defaults(func=cmd_fps)
+
+    remux = sub.add_parser("remux", help="repackage into Matroska and replace the source")
+    remux.add_argument("paths", nargs="+")
+    remux.add_argument("--rate", help="also set the video frame rate, e.g. 30000/1001")
+    remux.add_argument("--language", help="tag every track with this ISO 639-2 code")
+    remux.add_argument("--allow-packet-delta", type=int, default=0, help="tolerate this many dropped empty packets")
+    remux.set_defaults(func=cmd_remux)
+
+    dovi = sub.add_parser("dovi", help="show or patch the Dolby Vision compatibility id")
+    dovi.add_argument("path")
+    dovi.add_argument("--set", type=int, help="new bl_compat_id (Jellyfin accepts 1, 2, 4)")
+    dovi.add_argument("--expect", type=int, help="current bl_compat_id, required with --set")
+    dovi.set_defaults(func=cmd_dovi)
+
+    subtitles = sub.add_parser("subtitles", help="re-encode non-UTF-8 sidecar subtitles as UTF-8")
+    subtitles.add_argument("--encoding", default="cp1252", help="source encoding (default: Windows Western)")
+    subtitles.set_defaults(func=cmd_subtitles)
+
+    trickplay = sub.add_parser("trickplay", help="delete trickplay folders whose media file is gone")
+    trickplay.set_defaults(func=cmd_trickplay)
+
+    redownload = sub.add_parser("redownload", help="have Sonarr/Radarr replace files no repair can fix")
+    redownload.add_argument("paths", nargs="*", help="media files to replace")
+    redownload.add_argument(
+        "--from-audit",
+        action="append",
+        default=[],
+        choices=[*REDOWNLOAD_QUERIES, "decode_errors"],
+        help="also take every file an audit check flags (repeatable)",
+    )
+    redownload.add_argument(
+        "--grab", action="store_true", help="search now and grab the best release even if it scores lower"
+    )
+    redownload.add_argument("--exclude", default=DEFAULT_EXCLUDE, help="regex of release titles --grab skips")
+    redownload.set_defaults(func=cmd_redownload)
+
+    rescan = sub.add_parser("rescan", help="queue Sonarr, Radarr, and Jellyfin library rescans")
+    rescan.set_defaults(func=cmd_rescan)
+
+    for command in (tracks, fps, remux, dovi, subtitles, trickplay, redownload):
+        command.add_argument("--apply", action="store_true", help="make the changes (default: print the plan)")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    args = parse_args(sys.argv[1:])
+    if os.geteuid() != 0:
+        sys.exit("media_fix: run as root (it edits media files and reads service API keys)")
+    args.func(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
