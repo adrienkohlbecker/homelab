@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from conftest import load_repo_module
@@ -633,22 +633,40 @@ def test_audit_paths_leave_out_accepted_findings(tmp_path: Path, monkeypatch: py
             """create table BaseItems (Id text, Type text, Path text, Name text, Overview text, Size integer,
                  TotalBitrate integer, RunTimeTicks integer, IndexNumber integer, ParentIndexNumber integer,
                  SeriesId text, SeriesName text, ProductionYear integer, IsVirtualItem integer default 0);
-               create table MediaStreamInfos (ItemId text, StreamType integer, Codec text, DvProfile integer,
-                 DvBlSignalCompatibilityId integer, RpuPresentFlag integer, BlPresentFlag integer, CodecTag text,
-                 Language text);"""
+               create table MediaStreamInfos (ItemId text, StreamType integer, Codec text, Profile text,
+                 DvProfile integer, DvBlSignalCompatibilityId integer, RpuPresentFlag integer, BlPresentFlag integer,
+                 CodecTag text, Language text);"""
         )
-        for item_id, year in (("Kept", 2001), ("Replaced", 2002), ("Malformed", 2003)):
+        movies = [
+            ("Kept", 2001, "mkv", "hevc", 7), ("Replaced", 2002, "mkv", "hevc", 7),
+            ("Old", 2003, "avi", "mpeg4", None), ("Older", 2004, "avi", "mpeg4", None),
+        ]  # fmt: skip
+        for item_id, year, ext, codec, dv in movies:
             conn.execute(
                 "insert into BaseItems (Id, Type, Path, Name, ProductionYear) values (?, ?, ?, ?, ?)",
-                (item_id, "MediaBrowser.Controller.Entities.Movies.Movie", f"/media/{item_id}.mkv", item_id, year),
+                (item_id, "MediaBrowser.Controller.Entities.Movies.Movie", f"/media/{item_id}.{ext}", item_id, year),
             )
-            # Malformed: a P7 record Jellyfin does not take for Dolby Vision.
-            rpu = int(item_id != "Malformed")
-            conn.execute("insert into MediaStreamInfos values (?, 1, 'hevc', 7, 6, ?, 1, null, null)", (item_id, rpu))
+            conn.execute(
+                "insert into MediaStreamInfos values (?, 1, ?, 'Simple', ?, 6, 1, 1, null, null)", (item_id, codec, dv)
+            )
     monkeypatch.setattr(audit, "JELLYFIN_DB", str(db))
-    accepted = {"dv_el": [re.compile(r"^Kept \(2001\) -- P7$")]}
-    assert fix.audit_paths(["dv_el"], accepted) == ["/media/Replaced.mkv"]
-    assert fix.audit_paths(["dv_el"], {}) == ["/media/Kept.mkv", "/media/Replaced.mkv"]
+    keys = ["dv_el", "video_codec", "container"]
+    # Accept a line exactly as the audit prints it.
+    ctx = audit.Context(audit.connect(str(db)), argparse.Namespace(subtitle_languages="eng,fre"), cast(Any, {}))
+    lines = {check.key: check.run(ctx) for check in audit.CHECKS if check.key in keys}
+    assert lines == {
+        "dv_el": ["Kept (2001) -- P7", "Replaced (2002) -- P7"],
+        "video_codec": ["mpeg4 Simple: 2 -- e.g. Old (2003)"],
+        "container": ["Old: avi x1", "Older: avi x1"],
+    }
+    accepted = {
+        key: [re.compile(f"^{re.escape(lines[key][0])}$")] for key in keys
+    }  # Kept; both mpeg4 files, by their one grouped line; Old's container
+    assert fix.audit_paths(keys, accepted) == ["/media/Older.avi", "/media/Replaced.mkv"]
+    # A file another check still reports stays in.
+    del accepted["video_codec"]
+    assert fix.audit_paths(keys, accepted) == ["/media/Old.avi", "/media/Older.avi", "/media/Replaced.mkv"]
+    assert fix.audit_paths(keys, {}) == ["/media/Kept.mkv", "/media/Old.avi", "/media/Older.avi", "/media/Replaced.mkv"]
 
 
 def test_cmd_redownload_skips_unmonitored_series(fake_sonarr: list[tuple[str, str, Any]]) -> None:

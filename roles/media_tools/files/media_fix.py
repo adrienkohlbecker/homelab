@@ -863,11 +863,17 @@ def cmd_trickplay(args: argparse.Namespace) -> None:
 # Audit findings no header edit or remux can fix, as path queries over the audit's views.
 # Hi10P is deliberately absent: 8-bit re-releases of 10-bit anime often band
 # worse, and clients decode it in software, so it stays informational.
-# (path, the strings an accepted pattern of the check may match: title, show, audit line)
+# (path, title, show, the check's own audit line for the file): an accepted
+# pattern of the check may match any of the last three. Grouped sections
+# print one line per group, rebuilt here per file with window functions.
 REDOWNLOAD_QUERIES = {
-    "video_codec": """select i.Path, i.Title, i.Show, '' from items i join v on v.ItemId = i.Id
-                      where v.Codec not in ('h264', 'hevc', 'vp9')""",
-    "container": "select Path, Title, Show, '' from items where Ext not in ('mkv', 'mp4', 'm4v')",
+    "video_codec": """select i.Path, i.Title, i.Show,
+                             v.Codec || coalesce(' ' || nullif(v.Profile, ''), '') || ': '
+                             || count(*) over g || ' -- e.g. ' || min(i.Title) over g
+                      from items i join v on v.ItemId = i.Id where v.Codec not in ('h264', 'hevc', 'vp9')
+                      window g as (partition by v.Codec, v.Profile)""",
+    "container": """select Path, Title, Show, Show || ': ' || Ext || ' x' || count(*) over (partition by Show, Ext)
+                    from items where Ext not in ('mkv', 'mp4', 'm4v')""",
     "dv_el": f"""select i.Path, i.Title, i.Show, i.Title || ' -- P7' from items i join v on v.ItemId = i.Id
                 where {audit.DV_EL}""",
 }
