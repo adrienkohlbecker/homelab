@@ -1,9 +1,10 @@
 ---
 # Operator tools for the media library: MKVToolNix, media_audit (a report of
 # direct-play risks, track flags, and Sonarr/Radarr drift; `mise run
-# media:audit`), and media_fix (header edits and remuxes, dry run by default).
-# A nightly timer decodes files incrementally so the audit can report
-# corrupt or truncated imports.
+# media:audit`), media_fix (header edits and remuxes, dry run by default), and
+# media_language (lists, and with --apply fixes, titles in
+# media_tools_metadata_languages whose Jellyfin metadata is not in their own
+# language). All run only by hand.
 # media_fix reads Bazarr's API key from its config.yaml.
 - name: Install MKVToolNix and PyYAML
   apt:
@@ -44,6 +45,7 @@
   loop:
     - media_audit
     - media_fix
+    - media_language
   become: true
   tags:
     - media_tools
@@ -57,6 +59,7 @@
   loop:
     - media_audit
     - media_fix
+    - media_language
   become: true
   tags:
     - media_tools
@@ -78,6 +81,7 @@
       # localhost, not 127.0.0.1: Bazarr answers only the host names in its allowed_hosts.
       bazarr: "http://localhost:{{ service_ports.bazarr }}/api"
       jellyfin_api_key: "{{ media_tools_jellyfin_api_key_name }}"
+      metadata_languages: "{{ media_tools_metadata_languages }}"
   become: true
   tags:
     - media_tools

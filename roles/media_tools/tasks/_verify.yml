@@ -63,3 +63,18 @@
       - "'--allow-packet-delta' in media_tools_verify_fix_help.stdout"
   tags:
     - media_tools
+
+# Like media_fix, media_language imports media_audit through its symlink.
+- name: Media_language starts under the host python
+  command: /usr/local/sbin/media_language --help
+  register: media_tools_verify_language_help
+  changed_when: false
+  tags:
+    - media_tools
+
+- name: Media_language explains what it does
+  assert:
+    that:
+      - "'metadata_languages' in media_tools_verify_language_help.stdout"
+  tags:
+    - media_tools
