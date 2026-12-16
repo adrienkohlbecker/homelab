@@ -1364,7 +1364,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     drop_english.add_argument("--allow-warnings", action="store_true", help="accept a remux mkvmerge warned about")
     drop_english.set_defaults(func=cmd_drop_english_subs)
 
-    users = sub.add_parser("users", help="set every Jellyfin user's audio and subtitle preferences, and stop remembering picks")
+    users = sub.add_parser(
+        "users", help="set every Jellyfin user's audio and subtitle preferences, and stop remembering picks"
+    )
     users.set_defaults(func=cmd_users)
 
     metadata = sub.add_parser("metadata", help="refresh movies and series that lack an original language")
