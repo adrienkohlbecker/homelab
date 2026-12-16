@@ -34,11 +34,11 @@ NotifyAccess=all
 SyslogIdentifier=%N
 
 ExecStartPre=/bin/rm -f %t/%n.ctr-id
-# Image: santiagosayshey/profilarr:v1.1.3 is the original author's final Python
+# Image: santiagosayshey/profilarr v1.1.5 is the final, unmaintained v1 Python
 #   build. ghcr.io/dictionarry-hub/profilarr is a breaking v2 rewrite (DB moves
 #   to /config/data, ORIGIN env required) -- a migration, not a tag bump.
-# --health-cmd via python urllib (not curl): python:3.9-slim ships no curl/wget,
-#   so tier-3 urllib is the only in-container probe available.
+# --health-cmd via python urllib: the python:3.9-slim base ships no curl, and
+#   urllib depends on nothing the v1 Dockerfile adds on top.
 # --env UMASK=027: profilarr.db holds every synced *arr instance's API key; 027
 #   keeps it owner-only (image default 022 is world-readable by mode). profilarr
 #   owns a dedicated group, so no group-write is sacrificed.
